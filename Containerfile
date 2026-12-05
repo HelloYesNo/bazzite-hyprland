@@ -47,6 +47,13 @@ RUN --mount=type=bind,from=ctx,source=/hyprland-install.sh,target=/tmp/hyprland-
     --mount=type=tmpfs,dst=/tmp \
     bash /tmp/hyprland-install.sh
 
+### Make Hyprland the default Desktop Mode session (not GNOME)
+## Bazzite's own machinery defaults non-kinoite bases to gnome.desktop, both in
+## the SDDM autologin file and when switching from Game Mode to Desktop Mode.
+## This overrides all of that, so Desktop Mode is Hyprland everywhere.
+RUN --mount=type=bind,from=ctx,source=/desktop-mode.sh,target=/tmp/desktop-mode.sh \
+    bash /tmp/desktop-mode.sh
+
 ### Omarchy 4.x Hyprland config (subset)
 ## Installs Omarchy's Lua Hyprland config, its themes, and only the helper
 ## scripts that config reaches -- not Omarchy's applications. See the header of
