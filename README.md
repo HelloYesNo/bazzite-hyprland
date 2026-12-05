@@ -144,6 +144,24 @@ After installation, users can customize their desktop using the provided `ujust`
 - `ujust install-hyprland-themes` - Install additional icon and cursor themes
 - `ujust reset-hyprland-config` - Reset to default configuration
 
+### Sway "AI mode" session (low RAM for local LLM work)
+
+The image also ships a second desktop session, **Sway (Omarchy AI mode)**, aimed at
+freeing system RAM for Unsloth/local-LLM workloads. It is a Fedora-packaged sway
+session (~200-300 MB resident with waybar/mako) that mirrors the Hyprland session's
+Omarchy look and keybindings, minus gaps/animations (sway has no native support;
+it uses pixel borders instead):
+
+- Same Omarchy keybindings where they map: SUPER+RETURN terminal, SUPER+Q/W close,
+  SUPER+F fullscreen, SUPER+T float, SUPER+1-9/0 workspaces (+SHIFT to move),
+  SUPER+SHIFT+S/O move/restore scratchpad window, SUPER+SPACE / SUPER+ESCAPE menu (shared
+  `omarchy-quick-menu`, Back-to-Gaming-Mode included), PRINT screenshots.
+- **Themes**: any of the 24 vendored Omarchy themes (`/usr/share/omarchy/themes/*/colors.toml`)
+  retint the compositor, waybar and notifications:
+  `omarchy-sway-theme list|set <name>|show` then SUPER+SHIFT+C to apply live.
+- Switch sessions from the GDM login screen; measure idle usage with
+  `systemd-cgtop` or by comparing a fresh login to Game Mode.
+
 ## build.yml
 
 The [build.yml](./.github/workflows/build.yml) Github Actions workflow creates your custom OCI image and publishes it to the Github Container Registry (GHCR). By default, the image name will match the Github repository name. There are several environment variables at the start of the workflow which may be of interest to change.

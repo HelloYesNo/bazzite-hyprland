@@ -12,39 +12,18 @@ set -ouex pipefail
 # this installs a package from fedora repos
 dnf5 install -y tmux 
 
-### Install Hyprland and Quickshell for desktop environment
-# Enable required COPR repositories
-dnf5 -y copr enable errornointernet/quickshell
-dnf5 -y copr enable msmafra/nwg-shell
+### Install Hyprland desktop pieces
+# Hyprland, xdg-desktop-portal-hyprland and the rest of the compositor stack are
+# built from source in the hypr-builder stage (see build_files/hypr-build.sh),
+# because Fedora 45 does not package hyprland and the COPRs stop below 0.57.
+# Omarchy's own tree is installed by build_files/omarchy-install.sh.
+# Nothing to install from COPR here; keep the image's COPR list untouched.
 
-# Install Hyprland, Quickshell and dependencies
-dnf5 -y install \
-    hyprland \
-    hyprpaper \
-    hyprpicker \
-    hypridle \
-    hyprlock \
-    hyprpolkitagent \
-    swww \
-    mpvpaper \
-    cliphist \
-    hyprland-plugins \
-    xdg-desktop-portal-hyprland \
-    qt6ct-kde \
-    lxpolkit
-
-# Install Material Icons font
-mkdir -p /tmp/material-design-icons
-git clone https://github.com/google/material-design-icons.git /tmp/material-design-icons --depth 1
-mkdir -p /usr/share/fonts/TTF
-cp -r /tmp/material-design-icons/font/* /usr/share/fonts/TTF/ 2>/dev/null || true
-cp -r /tmp/material-design-icons/variablefont/* /usr/share/fonts/TTF/ 2>/dev/null || true
-fc-cache -fv
-rm -rf /tmp/material-design-icons
-
-# Disable COPR repos so they don't end up enabled on the final image
-dnf5 -y copr disable errornointernet/quickshell
-dnf5 -y copr disable msmafra/nwg-shell
+# Material Icons are used by Omarchy's Quickshell shell, which this image does
+# not vendor (config-only install). Its icons come from `nerd-fonts` instead, so
+# the previous `git clone` of the whole material-design-icons repo (about 1.5 GB
+# of SVG sources, on a tmpfs /tmp) is gone. If the shell is added later, install
+# the static Material Symbols font rather than cloning the source repo.
 
 # Install ujust commands for Hyprland customization
 if [[ -f /ctx/just_scripts/90-bazzite-hyprland.just ]]; then
@@ -57,12 +36,12 @@ else
     echo "Warning: Hyprland just script not found at /ctx/just_scripts/90-bazzite-hyprland.just"
 fi
 
-# Verify SDDM session registration for Hyprland
-echo "Verifying Hyprland SDDM session registration..."
+# Verify session registration for Hyprland
+echo "Verifying Hyprland session registration..."
 if [[ -f /usr/share/wayland-sessions/hyprland.desktop ]]; then
-    echo "✓ Hyprland SDDM session file found: /usr/share/wayland-sessions/hyprland.desktop"
+    echo "✓ Hyprland session file found: /usr/share/wayland-sessions/hyprland.desktop"
 else
-    echo "✗ Warning: Hyprland SDDM session file not found at /usr/share/wayland-sessions/hyprland.desktop"
+    echo "✗ Warning: Hyprland session file not found at /usr/share/wayland-sessions/hyprland.desktop"
     echo "Creating minimal Hyprland desktop entry..."
     mkdir -p /usr/share/wayland-sessions
     cat > /usr/share/wayland-sessions/hyprland.desktop << 'EOF'
