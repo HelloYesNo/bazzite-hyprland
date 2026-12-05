@@ -57,7 +57,7 @@ EOF
 ### 2. Point steamosctl's default desktop session at Hyprland too, so switching
 ##    from Game Mode to Desktop Mode lands there as well. Runs every boot;
 ##    best-effort because the steamos-manager bus may not be up yet in early boot.
-mkdir -p /etc/systemd/system/omarchy-desktop-session.service
+touch /etc/systemd/system/omarchy-desktop-session.service
 cat > /etc/systemd/system/omarchy-desktop-session.service <<EOF
 [Unit]
 Description=Set Hyprland as the default Desktop Mode session
