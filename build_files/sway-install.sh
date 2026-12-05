@@ -199,7 +199,8 @@ WAYBAR_CONFIG = """{
     "format-wifi": "\uf1eb {essid}",
     "format-ethernet": "\uf0ac {ifname}",
     "format-disconnected": "\uf127 offline",
-    "on-click": "nm-connection-editor"
+    "tooltip-format-wifi": "{essid} ({signalStrength}%)",
+    "on-click": "omarchy-quick-menu"
   },
   "battery": {
     "states": { "warning": 25, "critical": 10 },

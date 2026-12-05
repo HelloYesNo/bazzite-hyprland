@@ -37,10 +37,14 @@ for copr in \
 done
 
 ### Compositor + shell
+# uwsm lives in both hypr COPRs (not in Fedora), so it must be installed here
+# while those repos are still enabled -- omarchy-terminal.sh runs later, after
+# the COPRs are disabled, and provides the uwsm-app wrapper around `uwsm app`.
 dnf5 install -y --setopt=install_weak_deps=False \
     hyprland \
     hyprland-guiutils \
     hyprwire \
+    uwsm \
     hyprlock hypridle hyprpaper hyprsunset hyprpicker
 
 dnf5 install -y --setopt=install_weak_deps=False \
@@ -75,7 +79,7 @@ done
 # pipefail would turn that into a build failure.
 echo '=== Hyprland stack ==='
 rpm -q hyprland aquamarine hyprutils hyprlang hyprgraphics hyprcursor \
-    hyprtoolkit hyprwire \
+    hyprtoolkit hyprwire uwsm \
     hyprlock hypridle hyprpaper hyprsunset hyprpicker hyprpolkitagent \
     xdg-desktop-portal-hyprland quickshell nerd-fonts 2>/dev/null | sort || true
 

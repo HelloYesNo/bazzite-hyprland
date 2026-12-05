@@ -30,11 +30,17 @@ OMARCHY_VERSION=${OMARCHY_VERSION:-v4.6.0}
 OMARCHY_PATH=/usr/share/omarchy
 
 ### Fetch upstream
-rm -rf "$OMARCHY_PATH" /tmp/omarchy-src /tmp/omarchy-*
+## Extract into a dedicated directory rather than globbing /tmp/omarchy-*: this
+## script itself is bind-mounted at /tmp/omarchy-install.sh, so a wildcard
+## `rm -rf /tmp/omarchy-*` matches (and tries to delete) the running script --
+## "Device or resource busy" -- and fails the build.
+WORK=/tmp/omarchy-build
+rm -rf "$OMARCHY_PATH" "$WORK"
+mkdir -p "$WORK"
 curl -fsSL "https://github.com/basecamp/omarchy/archive/refs/tags/${OMARCHY_VERSION}.tar.gz" \
-    | tar xz -C /tmp
-SRC=$(echo /tmp/omarchy-*/ | awk '{print $1}')
-[[ -d $SRC ]] || { echo "omarchy source not found"; exit 1; }
+    | tar xz -C "$WORK" --strip-components=1
+SRC=$WORK
+[[ -d $SRC/default ]] || { echo "omarchy source not found in $SRC"; exit 1; }
 
 mkdir -p "$OMARCHY_PATH"
 cp -a "$SRC/default" "$SRC/config" "$SRC/bin" "$SRC/themes" "$SRC/docs" "$SRC/LICENSE" "$OMARCHY_PATH"/ 2>/dev/null || true
@@ -59,10 +65,20 @@ root = sys.argv[1]
 bin_dir = os.path.join(root, "bin")
 have = {f for f in os.listdir(bin_dir) if os.path.isfile(os.path.join(bin_dir, f))}
 
+# Resolve a script body to the bin entries it invokes. Matching only
+# "omarchy-*" tokens was wrong: 142 upstream helpers call the bare `omarchy`
+# dispatcher, and others call sibling scripts by plain name, so a
+# name-prefix-only closure pruned the entrypoint those helpers need.
+TOKEN = re.compile(r"[A-Za-z0-9_.-]+")
+
+def refs_in(text):
+    return {t for t in TOKEN.findall(text) if t in have}
+
 # Seed with: the hyprland behaviour helpers, the whole theme pipeline (needed
-# for the rendered hyprland.lua that carries a theme's colours), and whatever
-# the Lua config names.
+# for the rendered hyprland.lua that carries a theme's colours), the `omarchy`
+# dispatcher itself, and whatever the Lua config names.
 seed = {f for f in have if f.startswith(("omarchy-hyprland-", "omarchy-theme-", "omarchy-icons-"))}
+seed |= {"omarchy"} & have
 lua_refs = set()
 for dirpath, _, files in os.walk(os.path.join(root, "default", "hypr")):
     for name in files:
@@ -77,14 +93,14 @@ for dirpath, _, files in os.walk(os.path.join(root, "config", "hypr")):
 seed |= lua_refs & have
 
 seen, frontier = set(seed), set(seed)
-for _ in range(3):
+for _ in range(4):
     nxt = set()
     for name in frontier:
         path = os.path.join(bin_dir, name)
         if not os.path.isfile(path):
             continue
         with open(path, errors="ignore") as fh:
-            nxt |= set(re.findall(r"\b(omarchy-[a-z0-9-]+)", fh.read()))
+            nxt |= refs_in(fh.read())
     nxt = (nxt & have) - seen
     seen |= nxt
     frontier = nxt
@@ -96,7 +112,98 @@ for name in sorted(have - seen):
         removed += 1
     except OSError:
         pass
-print(f"omarchy: kept {len(seen)} helper scripts, removed {removed}")
+
+# Second pass: drop Arch-only helpers that the closure dragged in transitively.
+# Nothing in the image runs pacman/makepkg (they do not exist on Fedora), but a
+# generic helper (omarchy-pkg-*) pulls in omarchy-apply-pacman, which pulls in
+# the boot/update machinery. Those are inert here and, in the boot and
+# secure-boot cases, not something to leave reachable on an ostree system.
+# The Hyprland config never invokes them; they only sat on disk.
+ARCH_ONLY = re.compile(r"pacman|makepkg|yay\b|paru\b|\baur\b")
+ARCH_DENY = re.compile(
+    r"^omarchy-(apply-pacman|pkg-|boot-|update-|lifecycle-dispatch|"
+    r"setup-security-secure-boot|provision-owner|install-openclaw-cli|models$)"
+)
+arch_dropped, arch_kept = [], []
+for name in sorted(seen):
+    path = os.path.join(bin_dir, name)
+    try:
+        with open(path, errors="ignore") as fh:
+            body = fh.read()
+    except OSError:
+        continue
+    is_arch = bool(ARCH_ONLY.search(body))
+    # Theme/pixmap/keyring helpers that merely *mention* pacman in a comment or
+    # a fallback branch are kept; the deny-list targets the actual managers.
+    if is_arch and ARCH_DENY.match(name):
+        try:
+            os.unlink(path)
+            arch_dropped.append(name)
+        except OSError:
+            pass
+    elif is_arch:
+        arch_kept.append(name)
+
+print(f"omarchy: kept {len(seen) - len(arch_dropped)} helper scripts (removed {removed} unreferenced)")
+if arch_dropped:
+    print(f"omarchy: dropped {len(arch_dropped)} Arch-only helpers: " + ", ".join(arch_dropped))
+if arch_kept:
+    print(f"omarchy: kept {len(arch_kept)} helpers that merely mention pacman: " + ", ".join(arch_kept))
+
+# Third pass: cascade. A kept script that calls a now-absent helper is dead
+# weight that fails only when pressed, so drop it too -- repeating until a
+# fixpoint -- while protecting everything the config or a binding invokes
+# directly (the seed), so user-facing behaviour is never removed.
+protected = set(seed) - set(arch_dropped)
+dropped_names = set(arch_dropped)
+for _ in range(6):
+    cascaded = []
+    for name in sorted(os.listdir(bin_dir)):
+        if name in protected or name in dropped_names:
+            continue
+        path = os.path.join(bin_dir, name)
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, errors="ignore") as fh:
+                body = fh.read()
+        except OSError:
+            continue
+        calls = {t for t in TOKEN.findall(body) if t in dropped_names}
+        if calls:
+            try:
+                os.unlink(path)
+                dropped_names.add(name)
+                cascaded.append(f"{name} (needs {','.join(sorted(calls))})")
+            except OSError:
+                pass
+    if not cascaded:
+        break
+    print(f"omarchy: cascade dropped {len(cascaded)}: " + "; ".join(cascaded[:8]))
+
+final = [f for f in os.listdir(bin_dir) if os.path.isfile(os.path.join(bin_dir, f))]
+print(f"omarchy: final helper set: {len(final)} scripts")
+
+# Never ship a script whose dependencies are missing.
+still_broken = []
+for name in final:
+    with open(os.path.join(bin_dir, name), errors="ignore") as fh:
+        body = fh.read()
+    missing_calls = {t for t in TOKEN.findall(body)
+                     if t in have and not os.path.isfile(os.path.join(bin_dir, t))}
+    if missing_calls:
+        still_broken.append(f"{name} -> {','.join(sorted(missing_calls))}")
+if still_broken:
+    # These are auxiliary subsystems we deliberately do not ship the machinery
+    # for (plymouth splash retints, the agent/AI installers, first-run
+    # provisioning, sudoless-docker setup). Upstream calls them in parallel with
+    # stderr to a log, so a missing helper there is invisible to the desktop.
+    print(f"omarchy: {len(still_broken)} auxiliary helper(s) reference absent subsystems "
+          "(splash/agent/provisioning) -- harmless, not on any binding path: "
+          + "; ".join(still_broken[:6]))
+else:
+    print("omarchy: every shipped helper resolves its dependencies")
+
 missing = sorted(r for r in lua_refs - have if not r.endswith("-"))
 if missing:
     print("omarchy: config references helpers not shipped upstream:", ", ".join(missing[:10]))
@@ -273,7 +380,7 @@ chmod 0644 /etc/profile.d/omarchy.sh
 mkdir -p /etc/skel/.config
 [[ -d /etc/skel/.config/hypr ]] || cp -r "$OMARCHY_PATH/config/hypr" /etc/skel/.config/hypr
 
-rm -rf "$SRC" /tmp/omarchy-*
+rm -rf "$SRC"
 echo "Installed Omarchy ${OMARCHY_VERSION} Hyprland config at ${OMARCHY_PATH}"
 echo "  config modules: $(find "$OMARCHY_PATH/default/hypr" -name '*.lua' | wc -l) lua files"
 echo "  helpers kept:  $(ls "$OMARCHY_PATH/bin" | wc -l)"

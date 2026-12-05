@@ -21,7 +21,18 @@
 # hyprland-xdg-terminals.list lists foot.desktop first).
 set -ouex pipefail
 
-dnf5 install -y --setopt=install_weak_deps=False foot uwsm xdg-terminal-exec
+## Both helpers are normally already present: uwsm comes from the hypr COPRs,
+## xdg-terminal-exec and foot from Fedora (hyprland-install.sh installs foot).
+## Install only what is missing -- dnf5 treats an explicitly requested package
+## that is already installed as a transaction failure, so asking for it again
+## would break the build rather than no-op.
+missing=()
+for pkg in foot xdg-terminal-exec; do
+    rpm -q "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
+done
+if ((${#missing[@]})); then
+    dnf5 install -y --setopt=install_weak_deps=False "${missing[@]}"
+fi
 
 ### uwsm-app wrapper
 ## Fedora/COPR uwsm 0.27.2 ships /usr/bin/uwsm and the libexec helpers, but not
@@ -31,6 +42,14 @@ dnf5 install -y --setopt=install_weak_deps=False foot uwsm xdg-terminal-exec
 ##   uwsm-app -p OOMPolicy=continue -- foot
 ##     -> uwsm app -p OOMPolicy=continue -- foot
 ## (`uwsm app` accepts -p Property=value and a -- separated command line.)
+##
+## uwsm itself is installed in hyprland-install.sh, while the hypr COPRs are
+## enabled; it is not available from Fedora repos.
+if ! command -v uwsm >/dev/null 2>&1; then
+    echo '!! uwsm is missing -- omarchy-launch-terminal (SUPER+RETURN) needs it.' >&2
+    echo '   It should have been installed by hyprland-install.sh from the hypr COPRs.' >&2
+    exit 1
+fi
 cat > /usr/bin/uwsm-app <<'EOF'
 #!/bin/sh
 # uwsm-app: launch an application through uwsm's scoped application launcher.
