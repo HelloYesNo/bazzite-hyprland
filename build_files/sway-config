@@ -1,0 +1,156 @@
+# Omarchy-style Sway session config -- see build_files/sway-install.sh for rationale.
+# Colors live in a generated include so /usr/bin/omarchy-sway-theme can retint
+# the whole desktop from any Omarchy theme without touching this file.
+set $mod Mod4
+set $term foot   # Omarchy's default terminal; kitty and alacritty are installed too.
+
+font pango:JetBrainsMono Nerd Font 10
+
+# --- Omarchy look-and-feel, i3-style (gaps/rounding/blur are Hyprland-only) --
+default_border pixel 2
+default_floating_border normal 1
+hide_edge_borders smart
+smart_borders on/off
+title_alignment center
+workspace_buttons no
+focus_wrapping no
+
+# NOTE: theme colors are NOT included here. sway's `include` does not reliably
+# expand ~ or $HOME, so omarchy-sway-session builds a merged config file
+# (generated sway-theme.conf + this file) under ~/.local/state and starts sway
+# with `-c` pointing at it. SUPER+SHIFT+C runs omarchy-sway-refresh instead of
+# plain reload for the same reason.
+
+### Output placement (deck panel + external monitor sane defaults)
+output HDMI-A-2 resolution 1920x1080 position 0,0
+
+### Input: touchpad niceties from Omarchy's config
+input type:touchpad {
+    dwt enabled
+    tap enabled
+    natural_scroll enabled
+}
+
+# --- Keybindings: Omarchy's tiling/app/media set, translated ------------------
+
+# SUPER + RETURN: terminal (SUPER + SHIFT + RETURN: second terminal;
+# SUPER + ALT + RETURN: tmux session, matching omarchy-launch-terminal-tmux)
+bindsym $mod+Return        exec $term
+bindsym $mod+Shift+Return  exec kitty
+bindsym $mod+Alt+Return    exec foot -- tmux new -A -s omarchy
+
+# Close window -- SUPER+W and SUPER+Q both, as in Omarchy
+bindsym $mod+w kill
+bindsym $mod+q kill
+
+# Floating / fullscreen / sticky
+bindsym $mod+t        floating toggle
+bindsym $mod+f        fullscreen toggle
+bindsym $mod+Shift+f  sticky toggle
+bindsym $mod+Alt+v    move position center
+
+# SUPER + J is togglesplit under Hyprland; Sway's answer to "terminal in the
+# next split" is SUPER+V, and floating-toggle keeps SUPER+SHIFT+V meaningful.
+bindsym $mod+v        split v; exec $term
+bindsym $mod+Shift+v  floating toggle
+
+# Focus / move: arrows (Omarchy) and vim keys (i3 muscle memory)
+bindsym $mod+Left             focus left
+bindsym $mod+Down             focus down
+bindsym $mod+Up               focus up
+bindsym $mod+Right            focus right
+bindsym $mod+h                focus left
+bindsym $mod+j                focus down
+bindsym $mod+k                focus up
+bindsym $mod+l                focus right
+
+bindsym $mod+Shift+Left       move left
+bindsym $mod+Shift+Down       move down
+bindsym $mod+Shift+Up         move up
+bindsym $mod+Shift+Right      move right
+
+# Split layouts: SUPER+B horizontal, SUPER+E vertical, SUPER+A toggle direction
+bindsym $mod+b splith
+bindsym $mod+e splitv
+bindsym $mod+a layout toggle split
+
+# Workspaces 1-9/0: focus and shift-move, exactly Omarchy's SUPER+n / SHIFT+SUPER+n
+set $ws1 "1"
+set $ws2 "2"
+set $ws3 "3"
+set $ws4 "4"
+set $ws5 "5"
+set $ws6 "6"
+set $ws7 "7"
+set $ws8 "8"
+set $ws9 "9"
+set $ws0 "10"
+bindsym $mod+1 workspace number $ws1
+bindsym $mod+2 workspace number $ws2
+bindsym $mod+3 workspace number $ws3
+bindsym $mod+4 workspace number $ws4
+bindsym $mod+5 workspace number $ws5
+bindsym $mod+6 workspace number $ws6
+bindsym $mod+7 workspace number $ws7
+bindsym $mod+8 workspace number $ws8
+bindsym $mod+9 workspace number $ws9
+bindsym $mod+0 workspace number $ws10
+bindsym $mod+Shift+1 move container to workspace number $ws1
+bindsym $mod+Shift+2 move container to workspace number $ws2
+bindsym $mod+Shift+3 move container to workspace number $ws3
+bindsym $mod+Shift+4 move container to workspace number $ws4
+bindsym $mod+Shift+5 move container to workspace number $ws5
+bindsym $mod+Shift+6 move container to workspace number $ws6
+bindsym $mod+Shift+7 move container to workspace number $ws7
+bindsym $mod+Shift+8 move container to workspace number $ws8
+bindsym $mod+Shift+9 move container to workspace number $ws9
+bindsym $mod+Shift+0 move container to workspace number $ws10
+
+# SUPER+TAB next/previous workspace; SUPER+` back-and-forth (Omarchy parity)
+bindsym $mod+Tab        workspace next_on_output
+bindsym $mod+Shift+Tab  workspace prev_on_output
+bindsym $mod+grave      workspace back_and_forth
+
+# Scratchpad: Sway has it natively -- move the focused window there with
+# SUPER+SHIFT+S, bring it back with SUPER+O (Omarchy's special-workspace model)
+bindsym $mod+Shift+s move scratchpad
+bindsym $mod+o       scratchpad show
+# Utility windows float, like on Omarchy; terminals tile normally
+for_window [app_id="pavucontrol"] floating enable
+for_window [app_id="nm-connection-editor"] floating enable
+
+# Menus and power: SUPER+SPACE / SUPER+ESCAPE open omarchy-quick-menu, which
+# works under sway too (its Logout exits via swaymsg when SWAYSOCK is set)
+bindsym $mod+space   exec omarchy-quick-menu
+bindsym $mod+Escape  exec omarchy-quick-menu
+bindsym XF86PowerOff exec omarchy-quick-menu
+
+# Lock and reload (reload rebuilds the merged config first, so a theme change
+# made via omarchy-sway-theme set takes effect on keypress)
+bindsym $mod+Shift+l  exec swaylock -f
+bindsym $mod+Shift+c  exec omarchy-sway-refresh
+
+# Screenshots: Print = full screen, ALT+Print = region (grim + slurp installed)
+bindsym Print     exec sh -c 'mkdir -p ~/Pictures/Screenshots; grim --notify ~/Pictures/Screenshots/$(date +%Y%m%d-%H%M%S).png'
+bindsym Alt+Print exec sh -c 'grim -g "$(slurp)" - | wl-copy; notify-send "Screenshot copied"'
+
+# Media + volume + brightness keys (locked repeats handled by key release)
+bindsym XF86AudioRaiseVolume   exec wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+
+bindsym XF86AudioLowerVolume   exec wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-
+bindsym XF86AudioMute          exec wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle
+bindsym XF86AudioMicMute       exec wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle
+bindsym XF86AudioPlay          exec playerctl play-pause
+bindsym XF86AudioNext          exec playerctl next
+bindsym XF86AudioPrev          exec playerctl previous
+bindsym XF86MonBrightnessUp    exec brightnessctl set 5%+
+bindsym XF86MonBrightnessDown  exec brightnessctl set 5%-
+
+# Mouse: SUPER-drag moves/resizes floating windows, as on every i3-like WM
+floating_modifier $mod normal
+
+### Autostart: theme apply + bar + notifications + idle lock. pidof-guarded so a
+### sway reload does not duplicate waybar/mako/swayidle.
+exec_always sh -c 'pidof omarchy-sway-autostart || /usr/libexec/omarchy-sway-autostart'
+
+# i3 defaults that make the tiling feel predictable
+workspace_auto_back_and_forth no
