@@ -1,3 +1,13 @@
+[[customizations.user]]
+name = "helloyesgo"
+uid = 1000
+gid = 1000
+groups = ["wheel"]
+home = "/home/helloyesgo"
+# Deliberately no password: the account keeps a blank hash, and pam_unix(nullok)
+# accepts it, so bazzite-autologin's SDDM autologin works on first boot.
+# The VM lands straight in the desktop session instead of the greeter/lock screen.
+
 [[customizations.filesystem]]
 mountpoint = "/"
 minsize = "20 GiB"
