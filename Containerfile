@@ -77,6 +77,19 @@ RUN --mount=type=bind,from=ctx,source=/dev-tools.sh,target=/tmp/dev-tools.sh \
     --mount=type=cache,dst=/var/cache \
     bash /tmp/dev-tools.sh
 
+### Clean dnf state out of /var
+## Every package step runs with --mount=type=cache,dst=/var/cache, so dnf5 leaves
+## repo metadata, its log, and ldconfig's aux-cache behind in /var. bootc's
+## var-tmpfiles lint check flags exactly that (content in /var with no tmpfiles
+## rule), and it would re-warn on every future build. Strip it, then let
+## ldconfig regenerate an aux-cache the tmpfiles rules own.
+RUN --mount=type=tmpfs,dst=/tmp \
+    rm -rf /var/cache/libdnf5 /var/cache/dnf /var/cache/ldconfig/aux-cache \
+           /var/lib/dnf /var/log/dnf5.log /var/log/dnf.log \
+           /var/log/dnf.librepo.log /var/log/hawkey.log \
+    && mkdir -p /var/cache/ldconfig \
+    && ldconfig
+
 ### LINTING
 ## Verify final image and contents are correct.
 RUN bootc container lint

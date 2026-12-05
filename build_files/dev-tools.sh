@@ -6,7 +6,7 @@
 # 45.20261205: Vulkan group ~29 MiB download, ROCm group ~406 MiB download.
 set -ouex pipefail
 
-### Vulkan / graphics debugging ([[0mGTA6 recomp[[0m)
+### Vulkan / graphics debugging (GTA6 recomp)
 ## The recomp is D3D12 through windows-rs, so the *build* needs no Vulkan at
 ## all -- the cross-build only needs clang-cl/lld-link and the msvc target,
 ## which live in the mamba env and xwin sysroot outside the image. What Vulkan
@@ -20,7 +20,7 @@ dnf5 install -y --setopt=install_weak_deps=False \
     renderdoc apitrace vkBasalt \
     clinfo
 
-### ROCm / local AI ([[0mStrix Halo, gfx1151[[0m)
+### ROCm / local AI (Strix Halo, gfx1151)
 ## The image already ships rocm-runtime, rocm-comgr, rocm-opencl and
 ## amd-smi/rocm-smi. What is missing is the HIP toolchain that torch-ROCm and
 ## the Unsloth kernels expect, plus a compiler stack for wheels with no
@@ -30,7 +30,48 @@ dnf5 install -y --setopt=install_weak_deps=False \
     rocm-bandwidth-test \
     python3-devel cmake ninja-build ccache
 
-### Notes printed at build time so the image log records them
+### Rust toolchain for the Mandy/Leonida GTA6 recomp
+## The workspace pins channel 1.98.1 with target x86_64-pc-windows-msvc
+## (d3d12/rust-toolchain.toml), and it cross-builds a Windows PE from Linux
+## with clang-cl + lld-link against an xwin sysroot.
+##
+## Fedora 45 packages BOTH halves of that:
+##   rustup            1.29.3  -- only rustup can install a foreign target std;
+##                               the `rust`/`cargo` RPMs ship no windows-msvc
+##                               files at all, so dnf's cargo cannot build
+##                               leonida.exe no matter how many -j you give it.
+##   clang + lld       23.1.6  -- provide /usr/bin/clang-cl and /usr/bin/lld-link,
+##                               replacing the mamba env at
+##                               /run/media/system/SPACE/tools/mamba/envs/win.
+## The xwin SDK (headers/libs) is still needed on disk; it is not in the image.
+dnf5 install -y --setopt=install_weak_deps=False \
+    rustup clang lld llvm-devel \
+    gcc gcc-c++ make pkgconf-pkg-config \
+    openssl-devel
+
+## Fedora's rustup package installs only /usr/bin/rustup-init, not /usr/bin/rustup.
+## They are the same binary -- upstream's distribution ships rustup as a symlink
+## to rustup-init, and it behaves as `rustup` when invoked under that name --
+## so without this every `rustup ...` command reports "not found" even though
+## the package is installed.
+ln -sf rustup-init /usr/bin/rustup
+
+## Record what landed, so the build log shows the toolchain resolved.
+echo '=== Rust cross-build toolchain ==='
+for c in rustup cargo rustc clang clang-cl lld-link ld.lld; do
+    printf '  %-10s %s\n' "$c" "$(command -v "$c" 2>/dev/null || echo '(via rustup, per-user)')"
+done
+rustup --version 2>&1 | head -1 || true
+rpm -q rustup clang lld 2>/dev/null || true
+
+## The pinned toolchain itself is installed per-user, not baked into the image:
+## it is ~1 GB, pinned to 1.98.1, and belongs with the rest of the recomp setup.
+## Run once as your user (matches d3d12/rust-toolchain.toml exactly):
+##   rustup toolchain install 1.98.1 --target x86_64-pc-windows-msvc \
+##          --component rustfmt clippy
+## Then /run/media/system/SPACE/GTA\ Recomp/build-leonida.sh works without the
+## mamba env on PATH. Each cargo job still takes 1-2 GB of RAM: keep JOBS low.
+
 ## torch/unsloth themselves are wheels, not RPMs, and must match ROCm 7.2:
 ##   uv pip install --torch-backend=rocm7.2 unsloth
 ## The python3-devel here is for building sparse/attention extensions when no
