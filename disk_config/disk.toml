@@ -1,7 +1,9 @@
 [[customizations.user]]
 name = "helloyesgo"
 uid = 1000
-gid = 1000
+# No explicit gid: useradd errors with exit 6 if the group doesn't exist, and
+# it creates a private primary group named after the user otherwise. bazzite-
+# autologin only needs uid 1000 (id -nu 1000), so this is fine.
 groups = ["wheel"]
 home = "/home/helloyesgo"
 # Deliberately no password: the account keeps a blank hash, and pam_unix(nullok)
