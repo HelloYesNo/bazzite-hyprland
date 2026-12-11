@@ -138,12 +138,17 @@ nothing else. The build steps are:
   support, uwsm, hyprlock/hypridle/hyprpaper/hyprsunset/hyprpicker, the
   Hyprland portal, plus the desktop runtime Omarchy's config expects (waybar,
   mako, fuzzel, foot/kitty/alacritty, grim/slurp, wl-clipboard, ...).
-  No Quickshell -- the bar is waybar and the menu is `omarchy-quick-menu`.
-- **Omarchy config** (`omarchy-install.sh`): Omarchy 4.x's Hyprland Lua config
-  -- its keybindings, gaps/borders/animations, window rules, workspace model and
-  themes -- vendored config-only, without Omarchy's applications. Helper scripts
-  on PATH are pruned to the dependency closure of the config, so every keybind
-  resolves.
+  No Quickshell -- the menu is `omarchy-quick-menu`; the bar is yours to
+  choose (waybar is installed as a fallback, not started).
+- **Omarchy keybindings only** (`omarchy-install.sh`): Omarchy 4.x's config is
+  vendored as the Lua engine its keybindings are written against, but the
+  shipped `~/.config/hypr` skeleton loads ONLY Omarchy's binding modules (no
+  Omarchy look, monitors, gestures, window rules or theme) and then five user
+  files -- monitors, input, bindings, looknfeel, autostart -- that are yours to
+  shape: a fully custom desktop. Helper scripts on PATH are pruned to the
+  dependency closure of the config, so every keybind resolves. waybar stays
+  installed as a fallback bar but is not started; Quickshell can be layered in
+  later (`dnf5 copr enable pm4rcin/Hyprland && rpm-ostree install quickshell`).
 - **Terminal chain** (`omarchy-terminal.sh`): foot as the default terminal, the
   `uwsm-app` wrapper and `xdg-terminal-exec` so SUPER+RETURN works.
 - **Desktop Mode by default** (`desktop-mode.sh`): Hyprland replaces GNOME as the
