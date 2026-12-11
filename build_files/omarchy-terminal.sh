@@ -78,26 +78,21 @@ for bin in foot uwsm-app xdg-terminal-exec hyprctl; do
 done
 
 ### Terminal button in the bar
-## The bar is waybar here, so give it the same "how you call it" affordance:
-## click to open a terminal, exactly as SUPER+RETURN does.
-python3 - <<'PY'
-import json, re
-
-path = "/etc/skel/.config/waybar/config.jsonc"
-with open(path) as fh:
-    cfg = json.load(fh)
-
-cfg.setdefault("modules-left", []).insert(1, "custom/terminal")
-cfg["custom/terminal"] = {
+## No skel waybar config is shipped (the desktop is custom), so there is no
+## config file to edit at build time. Instead drop a ready-made waybar config
+## fragment the user can merge into their own waybar config. Clicking it opens
+## a terminal, exactly as SUPER+RETURN does.
+mkdir -p /usr/share/bazzite-hyprland
+cat > /usr/share/bazzite-hyprland/waybar-terminal-module.jsonc <<'EOF'
+// Ready-made waybar snippet: a terminal button matching SUPER + RETURN.
+// Merge the "custom/terminal" block into your own waybar config.
+{
+  "custom/terminal": {
     "format": "\uf120",
     "tooltip": "Terminal (SUPER + RETURN)",
-    "on-click": "omarchy-launch-terminal",
+    "on-click": "omarchy-launch-terminal"
+  }
 }
-
-with open(path, "w") as fh:
-    json.dump(cfg, fh, indent=2)
-    fh.write("\n")
-print("waybar: added custom/terminal module")
-PY
+EOF
 
 echo "Terminal chain ready: foot as default, uwsm-app + xdg-terminal-exec present"

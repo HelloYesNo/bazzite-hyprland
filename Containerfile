@@ -48,6 +48,26 @@ RUN --mount=type=bind,from=ctx,source=/hyprland-install.sh,target=/tmp/hyprland-
     --mount=type=tmpfs,dst=/tmp \
     bash /tmp/hyprland-install.sh
 
+### Remove the GNOME desktop
+## The deck-gnome base ships GNOME as its desktop; this image's desktop is
+## Hyprland. Removing the GNOME stack also frees org.freedesktop.secrets from
+## gnome-keyring so oo7-daemon (the image's secret service) starts cleanly.
+## Verified in a throwaway container: Game Mode (gamescope) sessions, SDDM,
+## steamosctl and the Hyprland stack all survive the removal.
+RUN --mount=type=bind,from=ctx,source=/remove-gnome.sh,target=/tmp/remove-gnome.sh \
+    --mount=type=cache,dst=/var/cache \
+    --mount=type=tmpfs,dst=/tmp \
+    bash /tmp/remove-gnome.sh
+
+### Quickshell 0.3.2 -- the Omarchy shell's engine
+## Fedora packages only quickshell 0.2.1; Omarchy 4.x's shell targets 0.3.x.
+## Built from upstream v0.3.2 in build_files/quickshell-install.sh. Runs after
+## remove-gnome.sh so the Qt runtime it links against installs cleanly.
+RUN --mount=type=bind,from=ctx,source=/quickshell-install.sh,target=/tmp/quickshell-install.sh \
+    --mount=type=cache,dst=/var/cache \
+    --mount=type=tmpfs,dst=/tmp \
+    bash /tmp/quickshell-install.sh
+
 ### Make Hyprland the default Desktop Mode session (not GNOME)
 ## Bazzite's own machinery defaults non-kinoite bases to gnome.desktop, both in
 ## the SDDM autologin file and when switching from Game Mode to Desktop Mode.
@@ -55,9 +75,10 @@ RUN --mount=type=bind,from=ctx,source=/hyprland-install.sh,target=/tmp/hyprland-
 RUN --mount=type=bind,from=ctx,source=/desktop-mode.sh,target=/tmp/desktop-mode.sh \
     bash /tmp/desktop-mode.sh
 
-### Omarchy 4.x Hyprland config (subset)
-## Installs Omarchy's Lua Hyprland config, its themes, and only the helper
-## scripts that config reaches -- not Omarchy's applications. See the header of
+### Omarchy 4.x Hyprland config + Quickshell shell
+## Installs Omarchy's Lua Hyprland config, its themes, the Quickshell shell
+## tree, the menu definition, and the helper scripts the desktop reaches --
+## not Omarchy's applications or Arch-only install flow. See the header of
 ## build_files/omarchy-install.sh for exactly what is and is not vendored.
 RUN --mount=type=bind,from=ctx,source=/omarchy-install.sh,target=/tmp/omarchy-install.sh \
     --mount=type=cache,dst=/var/cache \

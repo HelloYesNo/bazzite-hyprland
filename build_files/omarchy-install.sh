@@ -22,10 +22,11 @@
 #                     The set is computed here as a dependency closure.
 #   docs/menu.md, LICENSE
 #
-# Not vendored: shell/ (the Quickshell desktop), default/omarchy/ (the Omarchy
-# menu definition), agents, splash, migrations. The status bar is yours to
-# choose -- waybar is installed as a fallback but not started; the menu is
-# omarchy-quick-menu (fuzzel), installed by back-to-gaming-mode.sh.
+# Vendored alongside: shell/ (the Quickshell desktop, run by quickshell 0.3.2
+# built in build_files/quickshell-install.sh) and default/omarchy/ (its menu
+# definition). Not vendored: agents, migrations, the Arch-only install flow.
+# The default user config is the full Omarchy desktop; waybar stays installed
+# as a fallback for sessions started without the shell.
 #
 # Hyprland itself comes from kambiz/hyprland-stack (0.57.2, Lua-linked) via
 # build_files/hyprland-install.sh.
@@ -48,7 +49,7 @@ SRC=$WORK
 [[ -d $SRC/default ]] || { echo "omarchy source not found in $SRC"; exit 1; }
 
 mkdir -p "$OMARCHY_PATH"
-cp -a "$SRC/default" "$SRC/config" "$SRC/bin" "$SRC/themes" "$SRC/docs" "$SRC/LICENSE" "$OMARCHY_PATH"/ 2>/dev/null || true
+cp -a "$SRC/default" "$SRC/config" "$SRC/bin" "$SRC/themes" "$SRC/docs" "$SRC/shell" "$SRC/LICENSE" "$OMARCHY_PATH"/ 2>/dev/null || true
 
 ### Strip what is not needed for the config-only subset
 # Theme previews are ~6 MB of PNG; the config only reads colors.toml and
@@ -56,8 +57,7 @@ cp -a "$SRC/default" "$SRC/config" "$SRC/bin" "$SRC/themes" "$SRC/docs" "$SRC/LI
 find "$OMARCHY_PATH/themes" -type f \
     \( -name 'preview*.png' -o -name 'unlock*.png' -o -name 'backgrounds' \) -delete 2>/dev/null || true
 rm -rf "$OMARCHY_PATH/themes"/*/backgrounds 2>/dev/null || true
-# The Omarchy menu definition belongs to the Quickshell shell, which is not here.
-rm -f "$OMARCHY_PATH/default/omarchy/omarchy-menu.jsonc" 2>/dev/null || true
+## default/omarchy/ (the menu definition) stays: the shell reads it for the menu.
 
 ### Prune bin/ down to the dependency closure of the config
 ## Everything Omarchy's Lua references, everything those scripts in turn
@@ -85,16 +85,14 @@ def refs_in(text):
 seed = {f for f in have if f.startswith(("omarchy-hyprland-", "omarchy-theme-", "omarchy-icons-"))}
 seed |= {"omarchy"} & have
 lua_refs = set()
-for dirpath, _, files in os.walk(os.path.join(root, "default", "hypr")):
-    for name in files:
-        if name.endswith(".lua"):
-            with open(os.path.join(dirpath, name), errors="ignore") as fh:
-                lua_refs |= set(re.findall(r"\b(omarchy-[a-z0-9-]+)", fh.read()))
-for dirpath, _, files in os.walk(os.path.join(root, "config", "hypr")):
-    for name in files:
-        if name.endswith(".lua"):
-            with open(os.path.join(dirpath, name), errors="ignore") as fh:
-                lua_refs |= set(re.findall(r"\b(omarchy-[a-z0-9-]+)", fh.read()))
+## The config, the Hyprland defaults AND the shell tree all shell out to
+## omarchy-* helpers; scan all three so the closure covers the desktop.
+for sub in (("default", "hypr"), ("config", "hypr"), ("shell",)):
+    for dirpath, _, files in os.walk(os.path.join(root, *sub)):
+        for name in files:
+            if name.endswith((".lua", ".qml", ".js", ".sh")):
+                with open(os.path.join(dirpath, name), errors="ignore") as fh:
+                    lua_refs |= set(re.findall(r"\b(omarchy-[a-z0-9-]+)", fh.read()))
 seed |= lua_refs & have
 
 seen, frontier = set(seed), set(seed)
@@ -216,17 +214,29 @@ PY
 
 chmod +x "$OMARCHY_PATH"/bin/* 2>/dev/null || true
 
-### Minimal autostart (legacy safety net)
-## The skel user config below does NOT load default.hypr.autostart, but a
-## ~/.config/hypr carried over from an older image might. Upstream's autostart
-## launches the Quickshell shell and provisioning, neither of which exists in
-## this image, so keep a minimal replacement: session env + monitor watching,
-## and no forced bar -- the desktop is custom.
+### Session autostart: the full Omarchy desktop
+## Upstream's autostart launches the shell, first-run provisioning, the hidden
+## browser prewarm, power profiles, software-rendering detection, monitor
+## watching, drive automount and post-boot hooks. This image ships no
+## provisioning subsystem and no Chromium prewarm (Zen is the browser), so
+## those two steps are left out; everything else runs exactly as upstream does.
 cat > "$OMARCHY_PATH/default/hypr/autostart.lua" <<'EOF'
--- Minimal autostart for the config-only Omarchy install (legacy configs).
 hl.on("hyprland.start", function()
+  -- Slow app launch fix -- set systemd and D-Bus activation vars before
+  -- starting session services.
   hl.exec_cmd("dbus-update-activation-environment --systemd --all")
+
+  hl.exec_cmd("omarchy-launch-shell")
+  hl.exec_cmd("omarchy-powerprofiles-init")
+  hl.exec_cmd("omarchy-hyprland-software-rendering")
   hl.exec_cmd(o.launch("omarchy-hyprland-monitor-watch"))
+
+  -- Defer background daemons that aren't needed for the first frame so
+  -- omarchy-shell brings up the desktop without competing for CPU and I/O.
+  hl.exec_cmd("sleep 2 && " .. o.launch("omarchy-drive-automount"))
+
+  -- Run post-boot hooks after startup config has loaded.
+  hl.exec_cmd("sleep 2 && omarchy-hook post-boot")
 end)
 EOF
 
@@ -285,132 +295,36 @@ echo "  hyprland template: $( [[ -f $OMARCHY_PATH/default/themed/hyprland.lua.tp
 echo 'export OMARCHY_PATH=/usr/share/omarchy' > /etc/profile.d/omarchy.sh
 chmod 0644 /etc/profile.d/omarchy.sh
 
-### Default user config: fully custom desktop skeleton, Omarchy keybindings only
-## /etc/skel/.config/hypr is the starting point for a brand-new account. The
-## entry loads ONLY Omarchy's binding modules (the keybindings you asked to
-## keep -- no Omarchy looknfeel, monitors, gestures, window rules or theme),
-## then loads five user files that are yours to shape: monitors, input,
-## bindings, looknfeel, autostart. Upstream's own templates stay vendored at
-## $OMARCHY_PATH/config/hypr for reference; bindings.lua is copied from there
-## because its o.bind/o.rebind examples are the correct API.
+### Default user config: the full Omarchy desktop
+## /etc/skel/.config is the starting point for a brand-new account: the full
+## Omarchy Hyprland config (defaults via default.hypr.omarchy, then the five
+## personal override files) and the shell's user config (~/.config/omarchy).
+## The overrides load after Omarchy's defaults, so image updates can improve
+## the defaults without rewriting ~/.config/hypr.
 ##
 ## An account that already has ~/.config/hypr is NOT touched by /etc/skel --
 ## back the old one up and copy this skeleton in by hand if you want it:
 ##   mv ~/.config/hypr ~/.config/hypr.bak && cp -r /etc/skel/.config/hypr ~/.config/
-mkdir -p /etc/skel/.config/hypr
+mkdir -p /etc/skel/.config/hypr /etc/skel/.config/omarchy
+cp "$OMARCHY_PATH"/config/hypr/hyprland.lua \
+   "$OMARCHY_PATH"/config/hypr/monitors.lua \
+   "$OMARCHY_PATH"/config/hypr/input.lua \
+   "$OMARCHY_PATH"/config/hypr/bindings.lua \
+   "$OMARCHY_PATH"/config/hypr/looknfeel.lua \
+   "$OMARCHY_PATH"/config/hypr/autostart.lua \
+   /etc/skel/.config/hypr/
+cp -a "$OMARCHY_PATH"/config/omarchy/. /etc/skel/.config/omarchy/
 
-cat > /etc/skel/.config/hypr/hyprland.lua <<'LUAEOF'
--- Your Hyprland config -- a fully custom desktop.
--- Only Omarchy's keybindings are kept from Omarchy; everything else is yours.
-
--- Bootstrap: module paths for the vendored Omarchy Lua (do not edit).
-dofile((os.getenv("OMARCHY_PATH") or "/usr/share/omarchy") .. "/default/hypr/bootstrap.lua")
-
-local require_optional = require("default.hypr.require_optional")
-
--- Omarchy's preinstalled-app bindings (calculator, Obsidian, tmux, ...) are
--- disabled: those apps are not in this image. Set to true to keep them.
-omarchy_preinstalled_bindings = false
-
--- Session environment (Wayland backend vars, cursor size, desktop identity).
-require("default.hypr.helpers")
-require("default.hypr.envs")
-require("default.hypr.keyboard")
-
--- Omarchy's keybindings -- the part you asked to keep: media keys, clipboard,
--- tiling/navigation, window and system utilities, terminal/browser/files.
--- Dictation keys bind themselves only when a dictation backend is installed.
-require("default.hypr.bindings.media")
-require("default.hypr.bindings.clipboard")
-require("default.hypr.bindings.tiling")
-require("default.hypr.bindings.utilities")
-require("default.hypr.bindings.input-method")
-require("default.hypr.bindings.jis")
-require("default.hypr.bindings.dictation")
-require_optional.module("default.hypr.bindings.applications")
-
--- Your own desktop. These five files are yours and load after the
--- keybindings above, so whatever you set in them wins.
-require("hypr.monitors")
-require("hypr.input")
-require("hypr.bindings")
-require("hypr.looknfeel")
-require("hypr.autostart")
-LUAEOF
-
-cat > /etc/skel/.config/hypr/monitors.lua <<'LUAEOF'
--- Your monitor rules. With no rules Hyprland auto-arranges monitors.
--- Preferred mode / auto position / auto scale (what Omarchy's default does):
---   hl.monitor({ output = "", mode = "preferred", position = "auto", scale = "auto" })
--- Pin one monitor:
---   hl.monitor({ output = "DP-2", mode = "2560x1440@160", position = "0x0", scale = 1 })
-LUAEOF
-
-cat > /etc/skel/.config/hypr/input.lua <<'LUAEOF'
--- Your keyboard/touchpad/mouse settings. The Lua API mirrors the conf file:
---   hl.config({
---     input = {
---       kb_layout = "us",
---       follow_mouse = 1,
---       touchpad = { natural_scroll = true, tap_to_click = true },
---     },
---   })
--- Working reference: $OMARCHY_PATH/default/hypr/input.lua
--- Wiki: https://wiki.hypr.land/Configuring/Basics/Variables/#input
-LUAEOF
-
-cat > /etc/skel/.config/hypr/looknfeel.lua <<'LUAEOF'
--- Your look: gaps, borders, layout, colors, rounding. Starter below --
--- replace it with your own. Nothing of Omarchy's look is loaded unless you
--- write it here.
-hl.config({
-  general = {
-    gaps_in = 5,
-    gaps_out = 10,
-    border_size = 2,
-    layout = "dwindle",
-  },
-  decoration = {
-    rounding = 0,
-    shadow = { enabled = false },
-    blur = { enabled = false },
-  },
-})
-
--- Colors (example palette -- swap in your own):
--- hl.config({
---   general = {
---     col = {
---       active_border = "rgba(7aa2f7ff)",
---       inactive_border = "rgba(595959aa)",
---     },
---   },
--- })
-LUAEOF
-
-cat > /etc/skel/.config/hypr/autostart.lua <<'LUAEOF'
--- Your session startup, run when Hyprland starts.
-hl.on("hyprland.start", function()
-  -- Keep monitor rules in sync with hotplug/scaling changes:
-  hl.exec_cmd("omarchy-hyprland-monitor-watch")
-
-  -- Your bar/shell goes here when you have one. waybar is installed as a
-  -- fallback; for Quickshell later, layer the package in and point it at
-  -- your QML config:
-  -- hl.exec_cmd("waybar")
-  -- hl.exec_cmd("quickshell -c ~/.config/quickshell")
-end)
-LUAEOF
-
-## Upstream's bindings template (o.bind / o.rebind / hl.unbind examples).
-cp "$OMARCHY_PATH/config/hypr/bindings.lua" /etc/skel/.config/hypr/bindings.lua
+## Omarchy's preinstalled-app bindings (calculator, Obsidian, tmux, ...) point
+## at apps this image does not ship; disable just those, keep the rest.
+sed -i '/^dofile(/a omarchy_preinstalled_bindings = false' \
+    /etc/skel/.config/hypr/hyprland.lua
 
 rm -rf "$SRC"
 echo "Installed Omarchy ${OMARCHY_VERSION} Hyprland config at ${OMARCHY_PATH}"
 echo "  config modules: $(find "$OMARCHY_PATH/default/hypr" -name '*.lua' | wc -l) lua files"
 echo "  helpers kept:  $(ls "$OMARCHY_PATH/bin" | wc -l)"
 echo "  themes:        $(ls -d "$OMARCHY_PATH"/themes/*/ | wc -l)"
-echo "  skel config:   custom desktop skeleton, Omarchy keybindings only"
-echo "                 (/etc/skel/.config/hypr: hyprland.lua + monitors/input/"
-echo "                 bindings/looknfeel/autostart.lua)"
+echo "  shell:         $(find "$OMARCHY_PATH/shell" -name '*.qml' | wc -l) qml files (quickshell 0.3.2)"
+echo "  skel config:   full Omarchy desktop (/etc/skel/.config/hypr + .config/omarchy)"
 du -sh "$OMARCHY_PATH"

@@ -1,5 +1,6 @@
-# Hyprland desktop stack, entirely from COPRs (no Quickshell: the Omarchy
-# shell is not vendored -- the bar is waybar and the menu is omarchy-quick-menu).
+# Hyprland desktop stack, entirely from COPRs. Quickshell (the Omarchy shell's
+# engine) is not in the COPRs or Fedora repos at the version the shell needs,
+# so build_files/quickshell-install.sh builds it from source.
 ###
 # Earlier revisions of this image tried to compile the stack from source, because
 # the COPRs I first checked (solopasha/hyprland, warpedgeoid/image-extras)

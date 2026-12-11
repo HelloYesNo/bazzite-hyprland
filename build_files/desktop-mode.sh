@@ -9,9 +9,12 @@
 #   2. steamosctl's SessionManagement1.DefaultDesktopSession is gnome.desktop,
 #      so switching from Game Mode to Desktop Mode lands in GNOME.
 #
-# GNOME packages are deliberately left installed (Game Mode / gamescope and
-# Bazzite tooling still reference them); this only redirects every session
-# path to Hyprland.
+# remove-gnome.sh deletes the GNOME packages outright (so gnome.desktop cannot
+# be selected at all and gnome-keyring stops stealing the secrets bus from
+# oo7-daemon); this script redirects every session path to Hyprland and then
+# re-asserts the SDDM autologin session at every boot, because rpm-ostree
+# preserves /etc across deployments: a stale zz-holo-autologin.conf from an
+# older image survives rebase/upgrade and would shadow what this image ships.
 
 set -ouex pipefail
 
@@ -94,5 +97,44 @@ TimeoutStartSec=30
 WantedBy=multi-user.target
 EOF
 systemctl enable omarchy-desktop-login-mode.service 2>/dev/null || true
+
+### 4. Re-assert the SDDM autologin session at every boot
+##    rpm-ostree carries /etc over across deployments and rebases, so a stale
+##    zz-holo-autologin.conf (e.g. Session=gnome.desktop written by an older
+##    image) survives every image update and shadows the file this image
+##    ships. This oneshot runs after bazzite-autologin and before SDDM and
+##    forces the session to match the current login mode: ${DESKTOP_SESSION}
+##    in Desktop Mode, the gamescope session in Game Mode.
+cat > /usr/libexec/omarchy-sddm-session <<EOF
+#!/bin/bash
+mode=\$(steamosctl get-default-login-mode 2>/dev/null || echo desktop)
+case "\$mode" in
+  game) session="gamescope-session-ogui-steam.desktop" ;;
+  *)    session="${DESKTOP_SESSION}" ;;
+esac
+conf="/etc/sddm.conf.d/zz-holo-autologin.conf"
+mkdir -p /etc/sddm.conf.d
+current=\$(sed -n 's/^Session=//p' "\$conf" 2>/dev/null)
+if [ "\$current" != "\$session" ]; then
+  printf '[Autologin]\nSession=%s\n' "\$session" > "\$conf"
+fi
+EOF
+chmod +x /usr/libexec/omarchy-sddm-session
+
+cat > /etc/systemd/system/omarchy-sddm-session.service <<EOF
+[Unit]
+Description=Force the SDDM autologin session for the current login mode
+After=bazzite-autologin.service
+Before=sddm.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/omarchy-sddm-session
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl enable omarchy-sddm-session.service 2>/dev/null || true
 
 echo "Desktop Mode default session: ${DESKTOP_SESSION}"
