@@ -18,11 +18,36 @@ if rpm -q lemonade-server >/dev/null 2>&1; then
     dnf5 remove -y lemonade-server
 fi
 
-### Nothing extra to install here: the Hyprland desktop pieces come from the
+### Nothing else to install here: the Hyprland desktop pieces come from the
 ### COPRs in hyprland-install.sh, the toolchains from dev-tools.sh and gufo from
 ### gufo-install.sh. This image is deliberately minimal -- only the Omarchy
-### Hyprland config (keybindings/themes/helpers), the Rust/C++/ROCm toolchains
-### and gufo are added on top of the Bazzite base.
+### Hyprland keybindings, the Rust/C++/ROCm toolchains, gufo and Zen are added
+### on top of the Bazzite base.
+
+### Zen Browser
+## Zen (Firefox-based) is the browser Omarchy's config expects by default --
+## SUPER+SHIFT+B / SUPER+SHIFT+RETURN launch it through omarchy-launch-browser.
+## It lives in Bazzite's terra repo, which the base image ships but leaves
+## disabled, so --enablerepo turns it on for this one transaction only and
+## nothing persists.
+if ! rpm -q zen-browser >/dev/null 2>&1; then
+    dnf5 install -y --setopt=install_weak_deps=False --enablerepo=terra zen-browser
+fi
+
+## Make Zen the default browser for new accounts so the browser keybinds and
+## omarchy-launch-browser work out of the box. The Fedora package's desktop id
+## is app.zen_browser.zen.desktop; Omarchy's helpers look for zen.desktop, so
+## symlink that id next to it.
+mkdir -p /etc/skel/.config
+cat > /etc/skel/.config/mimeapps.list <<'EOF'
+[Default Applications]
+text/html=app.zen_browser.zen.desktop
+x-scheme-handler/http=app.zen_browser.zen.desktop
+x-scheme-handler/https=app.zen_browser.zen.desktop
+x-scheme-handler/about=app.zen_browser.zen.desktop
+x-scheme-handler/unknown=app.zen_browser.zen.desktop
+EOF
+ln -sf app.zen_browser.zen.desktop /usr/share/applications/zen.desktop
 
 ### Install Hyprland desktop pieces
 # Hyprland, xdg-desktop-portal-hyprland and the rest of the compositor stack are

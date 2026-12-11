@@ -151,6 +151,10 @@ nothing else. The build steps are:
   later (`dnf5 copr enable pm4rcin/Hyprland && rpm-ostree install quickshell`).
 - **Terminal chain** (`omarchy-terminal.sh`): foot as the default terminal, the
   `uwsm-app` wrapper and `xdg-terminal-exec` so SUPER+RETURN works.
+- **Zen Browser** (`build.sh`): installed from Bazzite's terra repo (enabled for
+  one transaction only) and set as the default browser for new accounts via
+  `/etc/skel/.config/mimeapps.list`, so SUPER+SHIFT+B / SUPER+SHIFT+RETURN
+  launch it through Omarchy's `omarchy-launch-browser`.
 - **Desktop Mode by default** (`desktop-mode.sh`): Hyprland replaces GNOME as the
   Desktop Mode session everywhere (SDDM autologin, `steamosctl`, session-select
   hook), and a first-boot unit sets the default login mode to Desktop Mode.
