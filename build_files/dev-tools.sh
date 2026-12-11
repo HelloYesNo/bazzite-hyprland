@@ -78,3 +78,53 @@ rpm -q rustup clang lld 2>/dev/null || true
 ## gfx1151 wheel exists (HSA_OVERRIDE_GFX_VERSION is NOT needed: gfx1151 is
 ## natively in ROCm 7.2).
 echo "Installed Vulkan debugging + ROCm HIP toolchain"
+
+### Reverse engineering + Windows binary tooling (decomp/recomp projects)
+###
+### For projects like the Mandy/Leonida GTA6 recomp: the work is reading,
+### debugging and rebuilding Windows PE binaries, so the image gets the RE/
+### disassembly set, Wine to actually run leonida.exe (run-mandy.sh launches it
+### under Wine), and the LLVM PE tooling. Wine is not in the Bazzite base; the
+### rest come from Fedora 45 (verified on this host's repos: radare2 5.9.8,
+### gdb 18.1, binwalk 3.1.0, wine 11.23).
+###
+### dnf5 fails on an explicitly requested package that is already installed,
+### so the list is filtered against rpm -q first.
+missing=()
+for pkg in wine radare2 gdb binwalk elfutils strace ltrace patchelf \
+           llvm clang-tools-extra; do
+    rpm -q "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
+done
+if ((${#missing[@]})); then
+    dnf5 install -y --setopt=install_weak_deps=False "${missing[@]}"
+fi
+## llvm provides llvm-objdump/llvm-readobj/llvm-nm (the practical PE inspectors;
+## binutils' objdump reads PE too but LLVM's output is what the d3d12/vkd3d
+## diagnostics expect). clang-tools-extra adds clangd/clang-format/clang-tidy
+## for reading and editing the C++ side of recomp projects.
+
+### xwin: the CLI that downloads/repacks the MSVC CRT + Windows SDK sysroot
+## used for the clang-cl /winsysroot cross-build (Jake-Shadle/xwin, prebuilt
+## static musl binary from its releases). The sysroot itself is NOT baked into
+## the image (~630 MB and lives on disk with the rest of the recomp setup);
+## this makes it regenerable or refreshable anywhere, e.g.:
+##   xwin splat --accept-license --use-winsysroot-style --output <dir>
+## (strace, installed above, is what `xwin minimize` needs to trace a build.)
+XWIN_VERSION=${XWIN_VERSION:-0.10.0}
+XWIN_TARBALL="xwin-${XWIN_VERSION}-x86_64-unknown-linux-musl"
+WORK=/tmp/xwin-build
+rm -rf "$WORK"
+mkdir -p "$WORK"
+cd "$WORK"
+curl -fsSLO "https://github.com/Jake-Shadle/xwin/releases/download/${XWIN_VERSION}/${XWIN_TARBALL}.tar.gz"
+curl -fsSLO "https://github.com/Jake-Shadle/xwin/releases/download/${XWIN_VERSION}/${XWIN_TARBALL}.tar.gz.sha256"
+## The .sha256 release asset is a bare hash with no filename, so compare directly.
+want=$(tr -d '[:space:]' < "${XWIN_TARBALL}.tar.gz.sha256")
+got=$(sha256sum "${XWIN_TARBALL}.tar.gz" | cut -d' ' -f1)
+[[ $want == "$got" ]] || { echo "!! xwin tarball checksum mismatch" >&2; exit 1; }
+tar xzf "${XWIN_TARBALL}.tar.gz" -C "$WORK" --strip-components=1
+install -m0755 "$WORK/xwin" /usr/bin/xwin
+rm -rf "$WORK"
+
+xwin --version
+echo "Installed decomp/recomp tooling: wine, radare2, gdb, binwalk, xwin, llvm-objdump"

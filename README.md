@@ -154,6 +154,13 @@ nothing else. The build steps are:
   cross target), C/C++ (gcc/gcc-c++, clang/clang-cl, lld/lld-link, cmake, ninja,
   ccache), and the ROCm HIP stack for local AI on Strix Halo (gfx1151), plus
   Vulkan debugging tools.
+- **Decomp/recomp tooling** (`dev-tools.sh`): Wine (runs the Windows PE builds,
+  e.g. leonida.exe under run-mandy.sh), radare2/gdb/binwalk/elfutils/strace for
+  reverse engineering, llvm-objdump/llvm-readobj for PE inspection, clangd for
+  C++ work, and the `xwin` CLI (checksum-verified release binary) to regenerate
+  the MSVC CRT/Windows SDK sysroot for the clang-cl `/winsysroot` cross-build
+  (`xwin splat --accept-license --use-winsysroot-style --output <dir>`). The
+  ~630 MB sysroot itself stays on disk, not in the image.
 - **gufo** (`gufo-install.sh`): the open-source AI engine for AMD Strix Halo
   ([github.com/gufo-org/gufo](https://github.com/gufo-org/gufo)) for local LLMs,
   embeddings and speech. Upstream ships Linux as a .deb; the script verifies and
