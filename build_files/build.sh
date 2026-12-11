@@ -9,8 +9,11 @@ set -ouex pipefail
 # List of rpmfusion packages can be found here:
 # https://mirrors.rpmfusion.org/mirrorlist?path=free/fedora/updates/39/x86_64/repoview/index.html&protocol=https&redirect=1
 
-# this installs a package from fedora repos
-dnf5 install -y tmux 
+### Nothing extra to install here: the Hyprland desktop pieces come from the
+### COPRs in hyprland-install.sh, the toolchains from dev-tools.sh and gufo from
+### gufo-install.sh. This image is deliberately minimal -- only the Omarchy
+### Hyprland config (keybindings/themes/helpers), the Rust/C++/ROCm toolchains
+### and gufo are added on top of the Bazzite base.
 
 ### Install Hyprland desktop pieces
 # Hyprland, xdg-desktop-portal-hyprland and the rest of the compositor stack are
@@ -24,17 +27,6 @@ dnf5 install -y tmux
 # the previous `git clone` of the whole material-design-icons repo (about 1.5 GB
 # of SVG sources, on a tmpfs /tmp) is gone. If the shell is added later, install
 # the static Material Symbols font rather than cloning the source repo.
-
-# Install ujust commands for Hyprland customization
-if [[ -f /ctx/just_scripts/90-bazzite-hyprland.just ]]; then
-    echo "Installing Hyprland ujust commands..."
-    mkdir -p /usr/share/ublue-os/just
-    cp /ctx/just_scripts/90-bazzite-hyprland.just /usr/share/ublue-os/just/
-    echo "import \"/usr/share/ublue-os/just/90-bazzite-hyprland.just\"" >> /usr/share/ublue-os/justfile
-    echo "Hyprland ujust commands installed"
-else
-    echo "Warning: Hyprland just script not found at /ctx/just_scripts/90-bazzite-hyprland.just"
-fi
 
 # Verify session registration for Hyprland
 echo "Verifying Hyprland session registration..."

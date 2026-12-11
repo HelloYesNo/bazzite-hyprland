@@ -77,8 +77,8 @@ choice=$(pick \
 
 case "$choice" in
     "Back to Gaming Mode") exec back-to-gaming-mode ;;
-    "Lock")               exec swaylock -f -c 000000 ;;
-    "Logout")             if [[ -n ${SWAYSOCK:-} ]]; then swaymsg exit; else hyprctl dispatch exit; fi ;;
+    "Lock")               exec hyprlock ;;
+    "Logout")             exec hyprctl dispatch exit ;;
     "Reboot")             exec systemctl reboot ;;
     "Shutdown")           exec systemctl poweroff ;;
 esac

@@ -1,4 +1,5 @@
-# Hyprland + Quickshell desktop stack, entirely from COPRs.
+# Hyprland desktop stack, entirely from COPRs (no Quickshell: the Omarchy
+# shell is not vendored -- the bar is waybar and the menu is omarchy-quick-menu).
 ###
 # Earlier revisions of this image tried to compile the stack from source, because
 # the COPRs I first checked (solopasha/hyprland, warpedgeoid/image-extras)
@@ -13,11 +14,10 @@
 #                              hyprwayland-scanner 0.4.6, hyprtoolkit 0.7.0,
 #                              hyprwire 0.3.1, hyprland-guiutils, hyprlock,
 #                              hypridle, hyprpaper, hyprshutdown
-#   pm4rcin/Hyprland           xdg-desktop-portal-hyprland 1.5.0, quickshell
-#                              0.3.2, hyprpicker, hyprsunset, hyprpolkitagent,
-#                              hyprshot, hyprland-plugins
-#   errornointernet/quickshell quickshell 0.3.2 (F45 build succeeded)
-#   che/nerd-fonts             nerd-fonts (symbols-only; the menu glyphs)
+#   pm4rcin/Hyprland           xdg-desktop-portal-hyprland 1.5.0, hyprpicker,
+#                              hyprsunset, hyprpolkitagent, hyprshot,
+#                              hyprland-plugins
+#   che/nerd-fonts             nerd-fonts (symbols-only; the bar/menu glyphs)
 #
 # Hyprland 0.57.2 from the COPR links liblua-5.5.so and depends on it, so the
 # Lua config support Omarchy 4.x is written against (o.bind / hl.dsp) is really
@@ -31,7 +31,6 @@ set -ouex pipefail
 for copr in \
     kambiz/hyprland-stack \
     pm4rcin/Hyprland \
-    errornointernet/quickshell \
     che/nerd-fonts; do
     dnf5 -y copr enable "$copr"
 done
@@ -50,8 +49,7 @@ dnf5 install -y --setopt=install_weak_deps=False \
 dnf5 install -y --setopt=install_weak_deps=False \
     hyprpolkitagent hyprshot \
     hyprland-plugins \
-    xdg-desktop-portal-hyprland \
-    quickshell
+    xdg-desktop-portal-hyprland
 
 ### Desktop runtime Omarchy's config, Lua modules and shell helpers expect
 dnf5 install -y --setopt=install_weak_deps=False \
@@ -67,7 +65,6 @@ dnf5 install -y --setopt=install_weak_deps=False \
 for copr in \
     kambiz/hyprland-stack \
     pm4rcin/Hyprland \
-    errornointernet/quickshell \
     che/nerd-fonts; do
     dnf5 -y copr disable "$copr"
 done
@@ -81,7 +78,7 @@ echo '=== Hyprland stack ==='
 rpm -q hyprland aquamarine hyprutils hyprlang hyprgraphics hyprcursor \
     hyprtoolkit hyprwire uwsm \
     hyprlock hypridle hyprpaper hyprsunset hyprpicker hyprpolkitagent \
-    xdg-desktop-portal-hyprland quickshell nerd-fonts 2>/dev/null | sort || true
+    xdg-desktop-portal-hyprland nerd-fonts 2>/dev/null | sort || true
 
 echo '=== Lua support check (must be non-empty) ==='
 ldd /usr/bin/Hyprland | grep -i lua || echo '!! Hyprland is NOT linked against liblua'

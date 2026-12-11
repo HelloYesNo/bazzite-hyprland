@@ -11,7 +11,7 @@
 #
 # GNOME packages are deliberately left installed (Game Mode / gamescope and
 # Bazzite tooling still reference them); this only redirects every session
-# path to Hyprland. Change DESKTOP_SESSION below for sway.desktop instead.
+# path to Hyprland.
 
 set -ouex pipefail
 
@@ -73,4 +73,26 @@ TimeoutStartSec=30
 WantedBy=multi-user.target
 EOF
 systemctl enable omarchy-desktop-session.service 2>/dev/null || true
+
+### 3. Boot into Desktop Mode by default (first boot only).
+## The deck base image can default to Game Mode; force Desktop Mode once, using
+## a marker file so the choice sticks: switching back to Game Mode later is not
+## overridden on the next boot.
+touch /etc/systemd/system/omarchy-desktop-login-mode.service
+cat > /etc/systemd/system/omarchy-desktop-login-mode.service <<EOF
+[Unit]
+Description=Default to Desktop Mode on first boot
+After=bazzite-autologin.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'if [ ! -e /var/lib/omarchy-desktop-default ]; then steamosctl set-default-login-mode desktop || true; touch /var/lib/omarchy-desktop-default; fi'
+RemainAfterExit=yes
+TimeoutStartSec=30
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl enable omarchy-desktop-login-mode.service 2>/dev/null || true
+
 echo "Desktop Mode default session: ${DESKTOP_SESSION}"

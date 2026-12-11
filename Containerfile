@@ -4,8 +4,9 @@ COPY build_files /
 
 # Base Image
 FROM ghcr.io/ublue-os/bazzite-deck-gnome:stable
-# This image adds Hyprland and Quickshell for a customizable desktop environment
-# when switching from Game Mode to Desktop Mode on Steam Deck.
+# Clean Hyprland image: Bazzite deck base + the Hyprland/Omarchy desktop stack,
+# Omarchy's Hyprland config (keybindings, themes, helpers), Rust/C++/ROCm
+# toolchains and gufo for local LLMs. Boots into Desktop Mode (Hyprland).
 
 ## Other possible base images include:
 # FROM ghcr.io/ublue-os/bazzite:latest
@@ -37,11 +38,11 @@ RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
     --mount=type=tmpfs,dst=/tmp \
     /ctx/build.sh
 
-### Hyprland + Quickshell desktop stack
+### Hyprland desktop stack
 ## From COPRs (kambiz/hyprland-stack for hyprland 0.57.2 with Lua support,
-## pm4rcin/Hyprland for the portal and quickshell, che/nerd-fonts). The COPRs are
-## enabled and disabled again inside the script, so the final image keeps only
-## the packages, not the repos.
+## pm4rcin/Hyprland for the portal and the hypr tools, che/nerd-fonts). The
+## COPRs are enabled and disabled again inside the script, so the final image
+## keeps only the packages, not the repos.
 RUN --mount=type=bind,from=ctx,source=/hyprland-install.sh,target=/tmp/hyprland-install.sh \
     --mount=type=cache,dst=/var/cache \
     --mount=type=tmpfs,dst=/tmp \
@@ -66,14 +67,6 @@ RUN --mount=type=bind,from=ctx,source=/omarchy-install.sh,target=/tmp/omarchy-in
 RUN --mount=type=bind,from=ctx,source=/back-to-gaming-mode.sh,target=/tmp/back-to-gaming-mode.sh \
     bash /tmp/back-to-gaming-mode.sh
 
-### Sway "AI mode" session: low-RAM Omarchy-style desktop for local LLM work.
-## Adds only sway (Fedora packages it); waybar/mako/fuzzel/terminals and the
-## omarchy-quick-menu it reuses are already installed above. Needs /ctx for the
-## compositor config, which lives as build_files/sway-config.
-RUN --mount=type=bind,from=ctx,source=/sway-install.sh,target=/tmp/sway-install.sh \
-    --mount=type=bind,from=ctx,source=/sway-config,target=/ctx/sway-config \
-    bash /tmp/sway-install.sh
-
 RUN --mount=type=bind,from=ctx,source=/omarchy-terminal.sh,target=/tmp/omarchy-terminal.sh \
     --mount=type=cache,dst=/var/cache \
     bash /tmp/omarchy-terminal.sh
@@ -83,6 +76,13 @@ RUN --mount=type=bind,from=ctx,source=/omarchy-terminal.sh,target=/tmp/omarchy-t
 RUN --mount=type=bind,from=ctx,source=/dev-tools.sh,target=/tmp/dev-tools.sh \
     --mount=type=cache,dst=/var/cache \
     bash /tmp/dev-tools.sh
+
+### gufo: local LLM engine for AMD Strix Halo (github.com/gufo-org/gufo)
+## Runs after dev-tools.sh so the ROCm packages it needs are already in place;
+## the script installs whatever is still missing from the Fedora repos.
+RUN --mount=type=bind,from=ctx,source=/gufo-install.sh,target=/tmp/gufo-install.sh \
+    --mount=type=cache,dst=/var/cache \
+    bash /tmp/gufo-install.sh
 
 ### Clean dnf state out of /var
 ## Every package step runs with --mount=type=cache,dst=/var/cache, so dnf5 leaves

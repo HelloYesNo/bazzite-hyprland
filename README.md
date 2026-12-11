@@ -130,37 +130,41 @@ The [Containerfile](./Containerfile) defines the operations used to customize th
 
 The [build.sh](./build_files/build.sh) file is called from your Containerfile. It is the best place to install new packages or make any other customization to your system. There are customization examples contained within it for your perusal.
 
-This template includes Hyprland and Quickshell for a customizable desktop environment when switching from Game Mode to Desktop Mode on Steam Deck. The build.sh script installs:
+This is a clean Hyprland image on the Bazzite deck base: the Hyprland/Omarchy
+ Desktop Mode session, Omarchy's Hyprland config, and development toolchains --
+nothing else. The build steps are:
 
-- **Hyprland**: Dynamic tiling Wayland compositor
-- **Quickshell**: Flexible toolkit for making desktop shells with QtQuick
-- **Essential utilities**: hyprpaper, hyprpicker, hypridle, hyprlock, swww, mpvpaper
-- **Material Design Icons** font for improved UI consistency
-- **SDDM session integration** for easy desktop switching
+- **Hyprland stack** (`hyprland-install.sh`): Hyprland 0.57.2 with Lua config
+  support, uwsm, hyprlock/hypridle/hyprpaper/hyprsunset/hyprpicker, the
+  Hyprland portal, plus the desktop runtime Omarchy's config expects (waybar,
+  mako, fuzzel, foot/kitty/alacritty, grim/slurp, wl-clipboard, ...).
+  No Quickshell -- the bar is waybar and the menu is `omarchy-quick-menu`.
+- **Omarchy config** (`omarchy-install.sh`): Omarchy 4.x's Hyprland Lua config
+  -- its keybindings, gaps/borders/animations, window rules, workspace model and
+  themes -- vendored config-only, without Omarchy's applications. Helper scripts
+  on PATH are pruned to the dependency closure of the config, so every keybind
+  resolves.
+- **Terminal chain** (`omarchy-terminal.sh`): foot as the default terminal, the
+  `uwsm-app` wrapper and `xdg-terminal-exec` so SUPER+RETURN works.
+- **Desktop Mode by default** (`desktop-mode.sh`): Hyprland replaces GNOME as the
+  Desktop Mode session everywhere (SDDM autologin, `steamosctl`, session-select
+  hook), and a first-boot unit sets the default login mode to Desktop Mode.
+  `back-to-gaming-mode` (or the menu) switches back to Steam Game Mode.
+- **Toolchains** (`dev-tools.sh`): Rust (rustup, for the x86_64-pc-windows-msvc
+  cross target), C/C++ (gcc/gcc-c++, clang/clang-cl, lld/lld-link, cmake, ninja,
+  ccache), and the ROCm HIP stack for local AI on Strix Halo (gfx1151), plus
+  Vulkan debugging tools.
+- **gufo** (`gufo-install.sh`): the open-source AI engine for AMD Strix Halo
+  ([github.com/gufo-org/gufo](https://github.com/gufo-org/gufo)) for local LLMs,
+  embeddings and speech. Upstream ships Linux as a .deb; the script verifies and
+  unpacks it into the image, installs the Fedora packages providing the exact
+  ROCm/ICU sonames the binary links, wires the bundled XRT loader path and
+  unlimited memlock, and fails the build if anything is unresolved.
 
-After installation, users can customize their desktop using the provided `ujust` commands:
-- `ujust install-hyprland-rice` - Install popular HyprlandDE-Quickshell dotfiles
-- `ujust install-hyprswitch` - Install optional window switcher
-- `ujust install-hyprland-themes` - Install additional icon and cursor themes
-- `ujust reset-hyprland-config` - Reset to default configuration
-
-### Sway "AI mode" session (low RAM for local LLM work)
-
-The image also ships a second desktop session, **Sway (Omarchy AI mode)**, aimed at
-freeing system RAM for Unsloth/local-LLM workloads. It is a Fedora-packaged sway
-session (~200-300 MB resident with waybar/mako) that mirrors the Hyprland session's
-Omarchy look and keybindings, minus gaps/animations (sway has no native support;
-it uses pixel borders instead):
-
-- Same Omarchy keybindings where they map: SUPER+RETURN terminal, SUPER+Q/W close,
-  SUPER+F fullscreen, SUPER+T float, SUPER+1-9/0 workspaces (+SHIFT to move),
-  SUPER+SHIFT+S/O move/restore scratchpad window, SUPER+SPACE / SUPER+ESCAPE menu (shared
-  `omarchy-quick-menu`, Back-to-Gaming-Mode included), PRINT screenshots.
-- **Themes**: any of the 24 vendored Omarchy themes (`/usr/share/omarchy/themes/*/colors.toml`)
-  retint the compositor, waybar and notifications:
-  `omarchy-sway-theme list|set <name>|show` then SUPER+SHIFT+C to apply live.
-- Switch sessions from the GDM login screen; measure idle usage with
-  `systemd-cgtop` or by comparing a fresh login to Game Mode.
+After the first boot, check the AI setup with `gufo diagnose` and serve a model
+with e.g. `gufo serve --host 0.0.0.0 --port 8080 llm --model <id-or-path>`.
+Users need access to `/dev/kfd`, `/dev/dri` and `/dev/accel/accel0`
+(`sudo usermod -aG video,render $USER` if `gufo diagnose` asks for it).
 
 ## build.yml
 
