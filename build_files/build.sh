@@ -9,6 +9,15 @@ set -ouex pipefail
 # List of rpmfusion packages can be found here:
 # https://mirrors.rpmfusion.org/mirrorlist?path=free/fedora/updates/39/x86_64/repoview/index.html&protocol=https&redirect=1
 
+### Never ship lemonade-server
+## The bazzite-deck-gnome base does not bundle it (deployments got it by
+## layering it with `rpm-ostree install lemonade-server`), but the guard makes
+## the image self-defending: gufo is this image's local-LLM server, so if any
+## base revision ever starts shipping lemonade-server, it is removed here.
+if rpm -q lemonade-server >/dev/null 2>&1; then
+    dnf5 remove -y lemonade-server
+fi
+
 ### Nothing extra to install here: the Hyprland desktop pieces come from the
 ### COPRs in hyprland-install.sh, the toolchains from dev-tools.sh and gufo from
 ### gufo-install.sh. This image is deliberately minimal -- only the Omarchy
