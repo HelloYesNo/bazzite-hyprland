@@ -72,6 +72,8 @@ gufo-store -- model store: run downloaded GGUF models with gufo or Unsloth Studi
   gufo-store rescan                      Force a registry rebuild (after manual file changes)
   gufo-store run <id> [--runner R]       Start a model (R: gufo|vulkan); stops others
   gufo-store stop [id|all]               Stop one model, or every server
+  gufo-store repair <id> [--convert]     Complete missing split parts (installed
+                                         part or Hub); --convert also fixes DFlash2 heads
   gufo-store reload <id> [--runner R]    Restart a model's unit (applies new settings)
   gufo-store toggle-last                 Start/unload the last-used model (saved settings)
   gufo-store set <id> [SETTINGS]         Save run settings; regenerates the unit
@@ -113,12 +115,19 @@ registry_stamp() {
     for u in "$UNIT_DIR"/gufo-serve-*.service "$UNIT_DIR"/llama-serve-*.service; do
         [ -f "$u" ] && s="$s$(stat -c %Y "$u")"
     done
-    local r c
+    local r c d
     for r in "${SCAN_ROOTS[@]}" "$MODELS_DIR"; do
         [ -d "$r" ] || continue
         s="$s$(stat -c %Y "$r")"
         for c in "$r"/*; do
-            [ -e "$c" ] && s="$s$(stat -c %Y "$c" 2>/dev/null)"
+            [ -e "$c" ] || continue
+            s="$s$(stat -c %Y "$c" 2>/dev/null)"
+            # HF caches used by Unsloth Studio: a newly downloaded model lands
+            # in <repo>/snapshots/<rev> (or hub/<repo>/snapshots/<rev>), which
+            # does not touch the repo dir's mtime, so watch those too.
+            for d in "$c"/snapshots/* "$c"/*/snapshots/*; do
+                [ -d "$d" ] && s="$s$(stat -c %Y "$d" 2>/dev/null)"
+            done
         done
     done
     echo "$s"
@@ -144,32 +153,67 @@ quant_of() {
     basename "$1" | grep -oiE '(IQ[0-9][A-Z_]*S|IQ[0-9]_[A-Z0-9]+|Q[0-9]_K_[A-Z0-9]+|Q[0-9]_[A-Z0-9]+|UD-[A-Z0-9_]+)' | head -1 || true
 }
 
+# Owner/repo of a GGUF from the HF cache layout (models--OWNER--REPO), or ""
+# when the file is not inside a cache (e.g. a plain model directory). A gufo
+# farm dir holds symlinks into a cache, so the link target is checked too.
+repo_of_path() {
+    local p="$1" t
+    for t in "$p" "$(readlink "$p" 2>/dev/null || true)"; do
+        [ -n "$t" ] || continue
+        if [[ "$t" =~ models--([^/]+)--([^/]+)/ ]]; then
+            printf '%s/%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+            return 0
+        fi
+    done
+    return 0
+}
+
+# Which side of the store a GGUF belongs to:
+#   gufo    -- gufo's model directory (installed models and custom/farm dirs)
+#   unsloth -- a Hugging Face cache (Unsloth Studio's llama.cpp model store)
+#   local   -- any other GGUF found under the scan roots
+source_of_path() {
+    local p="$1"
+    case "$p" in
+        "$MODELS_DIR"/*) echo gufo; return 0 ;;
+    esac
+    case "$p" in
+        */models--*) echo unsloth; return 0 ;;
+    esac
+    echo local
+}
+
+# Why a model's weights cannot be served ("" when everything is present).
 # A split set is incomplete when a part is missing, or when a part resolves
 # (through symlinks) to something that is not part of the same set -- e.g. a
 # hand-made symlink onto an unrelated blob. Content-addressed HF blobs (64
 # hex names) are accepted; any other target must carry the set's stem.
-set_complete() {
-    local path="$1" f target tb n expect stem
-    if [[ $(basename "$path") =~ -([0-9]+)-of-([0-9]+)\.gguf$ ]]; then
-        expect=$((10#${BASH_REMATCH[2]}))
+set_problem() {
+    local path="$1" dir base stem expect i f target tb missing=""
+    dir=$(dirname "$path"); base=$(basename "$path")
+    if [[ "$base" =~ ^(.*)-([0-9]{5})-of-([0-9]{5})\.gguf$ ]]; then
+        stem="${BASH_REMATCH[1]}"; expect=$((10#${BASH_REMATCH[3]}))
     else
-        expect=1
+        [ -e "$path" ] && return 0
+        echo "file is missing"
+        return 0
     fi
-    stem=$(basename "$path")
-    if [[ "$stem" =~ ^(.*)-0000[0-9]+-of-[0-9]+\.gguf$ ]]; then stem="${BASH_REMATCH[1]}"; fi
-    n=0
-    for f in $(split_parts "$path"); do
-        [ -e "$f" ] || return 1
-        n=$((n + 1))
-        target=$(readlink -f "$f" 2>/dev/null) || return 1
+    for ((i = 1; i <= expect; i++)); do
+        f=$(printf '%s/%s-%05d-of-%05d.gguf' "$dir" "$stem" "$i" "$expect")
+        if [ ! -e "$f" ]; then missing="$missing $i"; continue; fi
+        target=$(readlink -f "$f" 2>/dev/null) || { missing="$missing $i"; continue; }
         tb=$(basename "$target")
         case "$tb" in
-            *[!0-9a-f]*)   # not a blob hash: name must belong to this set
-                case "$tb" in "$stem"*) ;; *) return 1 ;; esac
-                ;;
+            *[!0-9a-f]*) case "$tb" in "$stem"*) ;; *) missing="$missing $i" ;; esac ;;
         esac
     done
-    [ "$n" -ge "$expect" ]
+    missing=$(echo $missing)
+    [ -z "$missing" ] && return 0
+    echo "missing or mislinked part(s) $missing of $expect"
+}
+
+set_complete() {
+    [ -z "$(set_problem "$1")" ]
 }
 
 family_of() {
@@ -238,12 +282,13 @@ registry_build() {
             if [ -n "$mentry" ] && [ -e "$dir/$mentry" ]; then mmp="$dir/$mentry"; fi
             remember_inode "$gguf" || continue
             remember_fq "$fam" "$quant" || continue
-            local broken=true
-            set_complete "$gguf" && broken=false
+            local problem breason="" broken=false
+            problem=$(set_problem "$gguf")
+            if [ -n "$problem" ]; then broken=true; breason="$problem"; fi
             seen_ids[$id]=1
             if [ "$first" = 0 ]; then out="$out,"; fi
             first=0
-            out="$out{\"id\":\"$id\",\"label\":\"$fam $quant\",\"quant\":\"$quant\",\"dir\":\"$dir\",\"gguf\":\"$gguf\",\"served_name\":\"$fam\",\"gufo_installed\":true,\"gufo_repo\":\"$wrepo\",\"gufo_unit\":\"\",\"gufo_spec\":\"\",\"gufo_dflash\":\"$dfp\",\"gufo_mmproj\":\"$mmp\",\"broken\":$broken}"
+            out="$out{\"id\":\"$id\",\"label\":\"$fam $quant\",\"quant\":\"$quant\",\"dir\":\"$dir\",\"gguf\":\"$gguf\",\"source\":\"gufo\",\"repo\":\"$wrepo\",\"served_name\":\"$fam\",\"gufo_installed\":true,\"gufo_repo\":\"$wrepo\",\"gufo_unit\":\"\",\"gufo_spec\":\"\",\"gufo_dflash\":\"$dfp\",\"gufo_mmproj\":\"$mmp\",\"broken\":$broken,\"broken_reason\":\"$breason\"}"
         done < <(jq -c '.models[]' "$INSTALLED")
     fi
 
@@ -266,29 +311,44 @@ registry_build() {
         if ! remember_fq "$fam" "$quant"; then continue; fi
         seen_ids[$id]=1
         # sibling mmproj / dflash drafter in the same dir
-        local mmp="" dfp=""
+        local mmp="" dfp="" src repo problem breason="" broken=false
         mmp=$(find "$gdir" -maxdepth 1 -iname '*mmproj*.gguf' 2>/dev/null | head -1 || true)
         dfp=$(find "$gdir" -maxdepth 1 \( -iname '*dflash*.gguf' -o -iname '*dspark*.gguf' \) 2>/dev/null | head -1 || true)
-        local broken=true
-        set_complete "$ggufq" && broken=false
+        src=$(source_of_path "$ggufq")
+        repo=$(repo_of_path "$ggufq")
+        problem=$(set_problem "$ggufq")
+        if [ -n "$problem" ]; then broken=true; breason="$problem"; fi
         if [ "$first" = 0 ]; then out="$out,"; fi
         first=0
-        out="$out{\"id\":\"$id\",\"label\":\"$fam $quant\",\"quant\":\"$quant\",\"dir\":\"$gdir\",\"gguf\":\"$ggufq\",\"served_name\":\"$fam\",\"gufo_installed\":false,\"gufo_repo\":\"\",\"gufo_unit\":\"\",\"gufo_spec\":\"\",\"gufo_dflash\":\"$dfp\",\"gufo_mmproj\":\"$mmp\",\"broken\":$broken}"
+        out="$out{\"id\":\"$id\",\"label\":\"$fam $quant\",\"quant\":\"$quant\",\"dir\":\"$gdir\",\"gguf\":\"$ggufq\",\"source\":\"$src\",\"repo\":\"$repo\",\"served_name\":\"$fam\",\"gufo_installed\":false,\"gufo_repo\":\"\",\"gufo_unit\":\"\",\"gufo_spec\":\"\",\"gufo_dflash\":\"$dfp\",\"gufo_mmproj\":\"$mmp\",\"broken\":$broken,\"broken_reason\":\"$breason\"}"
     done < <(
+        # Pass 1: real model dirs. Cache trees are pruned so their copies can
+        # never shadow the authoritative files (installed.json entries and
+        # plain dirs are processed before this scan anyway).
         for r in "${SCAN_ROOTS[@]}"; do
             [ -d "$r" ] || continue
-            find -L "$r" -maxdepth 4 -iname '*.gguf' 2>/dev/null \
-                | grep -viE 'mmproj|dflash|dspark|ngram|vocab|ggml-|/blobs/|/downloads/|/xet/|/hub/|/package/|/snapshots/|/models--[^/]+/' \
-                | sort
-        done
+            find -L "$r" -maxdepth 5 \
+                \( -name 'models--*' -o -name 'hub' \) -prune -o \
+                -iname '*.gguf' -print 2>/dev/null
+        done | grep -viE 'mmproj|dflash|dspark|ngram|vocab|ggml-|/mtp-|/blobs/|/downloads/|/xet/|/package/' | sort
+        # Pass 2: Hugging Face caches. Unsloth Studio downloads and serves its
+        # GGUFs from here (models--OWNER--REPO/snapshots/<rev>/...), and gufo's
+        # own hub cache is the same layout -- these were previously hidden.
+        for r in "${SCAN_ROOTS[@]}"; do
+            [ -d "$r" ] || continue
+            find -L "$r" -maxdepth 7 -ipath '*models--*/*.gguf' -print 2>/dev/null
+        done | grep -viE 'mmproj|dflash|dspark|ngram|vocab|ggml-|/mtp-|/blobs/|/downloads/|/xet/' | sort
     )
 
     out="$out]}"
 
-    # --- 2. link existing server units: their flags become model defaults.
-    #        Runs after the array is closed so jq sees valid JSON. ---
+    # --- 2. link existing gufo units: their flags become gufo defaults.
+    #        Runs after the array is closed so jq sees valid JSON. llama.cpp
+    #        units are deliberately not linked here: their flags are not gufo
+    #        settings, and copying their name into gufo_unit made the gufo
+    #        runner claim (and then overwrite) a llama unit. ---
     local u uparsed
-    for u in "$UNIT_DIR"/gufo-serve-*.service "$UNIT_DIR"/llama-serve-*.service; do
+    for u in "$UNIT_DIR"/gufo-serve-*.service; do
         if [ ! -f "$u" ]; then continue; fi
         uparsed=$(unit_parse "$u")
         local ubase uspec udflash ummproj uunit
@@ -401,7 +461,16 @@ migrate_config_ids() {
     tmp=$(mktemp "$CONFIG.XXXXXX") || return 0
     if jq --argjson ids "$ids" '
         def suffix($k): ($k | split("-") | .[-2:]) | join("-");
-        def renemap($k): ($ids | map(select(endswith("-" + suffix($k)))) | .[0]) // $k;
+        # Never touch a key that is already a current id: a quant suffix is
+        # shared by many families (…-ud-iq4-xs exists for Inkling and Qwen4),
+        # so a blind suffix match renamed saved settings onto another model.
+        # Only remap genuinely old keys, and only when the match is unambiguous.
+        def renemap($k):
+            if ($ids | index($k)) != null then $k
+            else
+                ($ids | map(select(endswith("-" + suffix($k))))) as $c
+                | if ($c | length) == 1 then $c[0] else $k end
+            end;
         if (.models | type) == "object" then
             if (.models | has("gufo") or has("vulkan")) then
                 # runner-keyed shape: rename the inner model ids
@@ -478,6 +547,18 @@ effective_settings() {
 # refreshed by `unsloth studio update`), built with $ORIGIN rpath so it runs
 # from a bare systemd environment. Fall back to a llama-server on PATH.
 UNSLOTH_LLAMA_BIN="$HOME/.unsloth/llama.cpp/build/bin/llama-server"
+# The Hugging Face CLI lives in the Unsloth Studio venv on this host; PATH
+# usually does not have it. Used by `repair` to fetch a missing split part.
+hf_bin() {
+    if [ -n "${HF_BIN:-}" ] && [ -x "$HF_BIN" ]; then echo "$HF_BIN"; return 0; fi
+    local c
+    for c in "$HOME/.unsloth/studio/unsloth_studio/bin/hf" \
+             "$(command -v hf 2>/dev/null || true)"; do
+        if [ -n "$c" ] && [ -x "$c" ]; then echo "$c"; return 0; fi
+    done
+    return 1
+}
+
 llama_server_bin() {
     if [ -x "$UNSLOTH_LLAMA_BIN" ]; then
         echo "$UNSLOTH_LLAMA_BIN"
@@ -676,12 +757,24 @@ catalog_json() {
         if [ -e "$gguf" ]; then installed=true; fi
         local gin; gin=$(jq -r '.gufo_installed' <<<"$m")
         local brk; brk=$(jq -r '.broken // false' <<<"$m")
+        local src repo brsn
+        src=$(jq -r '.source // "gufo"' <<<"$m")
+        repo=$(jq -r '.repo // .gufo_repo // ""' <<<"$m")
+        brsn=$(jq -r '.broken_reason // ""' <<<"$m")
+        local ugx=false uvx=false gok=false vok=false
+        [ -f "$UNIT_DIR/$unit_g" ] && ugx=true
+        [ -f "$UNIT_DIR/$unit_v" ] && uvx=true
+        # Which runner's store lists this model. gufo owns MODELS_DIR and its
+        # generated units; Unsloth Studio owns the HF caches and plain local
+        # GGUFs. A hand-written unit on either side keeps its model visible.
+        if [ "$src" = gufo ] || [ "$gin" = true ] || [ "$ugx" = true ]; then gok=true; fi
+        if [ "$src" = unsloth ] || [ "$src" = local ] || [ "$uvx" = true ]; then vok=true; fi
         local s_g s_v
         s_g=$(effective_settings "$id" gufo)
         s_v=$(effective_settings "$id" vulkan)
         if [ "$first" = 0 ]; then json="$json,"; fi
         first=0
-        json="$json{\"id\":\"$id\",\"label\":\"$label\",\"quant\":\"$quant\",\"size_gib\":$size,\"installed\":$installed,\"gufo_installed\":$gin,\"broken\":$brk,\"gguf\":\"$gguf\",\"runners\":{\"gufo\":{\"unit\":\"$unit_g\",\"active\":$([ "$act_g" = active ] && echo true || echo false),\"settings\":$s_g},\"vulkan\":{\"unit\":\"$unit_v\",\"active\":$([ "$act_v" = active ] && echo true || echo false),\"settings\":$s_v}}}"
+        json="$json{\"id\":\"$id\",\"label\":\"$label\",\"quant\":\"$quant\",\"size_gib\":$size,\"installed\":$installed,\"gufo_installed\":$gin,\"source\":\"$src\",\"repo\":\"$repo\",\"broken\":$brk,\"broken_reason\":\"$brsn\",\"gguf\":\"$gguf\",\"runners\":{\"gufo\":{\"unit\":\"$unit_g\",\"available\":$gok,\"unit_exists\":$ugx,\"active\":$([ "$act_g" = active ] && echo true || echo false),\"settings\":$s_g},\"vulkan\":{\"unit\":\"$unit_v\",\"available\":$vok,\"unit_exists\":$uvx,\"active\":$([ "$act_v" = active ] && echo true || echo false),\"settings\":$s_v}}}"
     done < <(registry_models)
     json="$json]}"
     if ! jq -e . <<<"$json" >/dev/null 2>&1; then
@@ -785,6 +878,120 @@ cmd_stop() {
     fi
 }
 
+# Link an already-installed shard with the same index/total from the same repo.
+# RCO repos put the shared per-layer embedding in the final shard, so every
+# quant of one repo pins the identical part there (IQ3_XXS and UD-Q4_K_XL both
+# use blob 419b9385..., for example).
+link_shared_part() {
+    local gguf="$1" repo="$2" index="$3" total="$4"
+    [ -n "$repo" ] && [ -f "$INSTALLED" ] || return 1
+    local stem part cand sha src
+    stem=$(basename "$gguf" | sed -E 's/-[0-9]{5}-of-[0-9]{5}\.gguf$//')
+    part=$(printf '%s-%05d-of-%05d.gguf' "$stem" "$index" "$total")
+    while IFS=$'\t' read -r cand sha; do
+        [ -n "$cand" ] || continue
+        if [ -n "$sha" ] && [ -f "$MODELS_DIR/blobs/$sha" ]; then
+            src="$MODELS_DIR/blobs/$sha"
+        elif [ -f "$MODELS_DIR/$cand" ]; then
+            src="$MODELS_DIR/$cand"
+        else
+            continue
+        fi
+        echo "  linking $part from installed ${cand##*/}"
+        ln "$src" "$(dirname "$gguf")/$part" 2>/dev/null \
+            || ln -s "$src" "$(dirname "$gguf")/$part" || return 1
+        return 0
+    done < <(jq -r --arg repo "$repo" --arg pat "$(printf -- '-%05d-of-%05d.gguf' "$index" "$total")" '
+        .models[].components[]
+        | select(.role == "weights" and .repo == $repo)
+        | .files[] | select(.path | endswith($pat))
+        | [.path, (.sha256 // "")] | @tsv' "$INSTALLED" 2>/dev/null)
+    return 1
+}
+
+# Fetch one shard from the Hub with the Unsloth-managed hf CLI, then link it
+# beside the model. The cache that owns the model (if it is a cache entry) is
+# reused so no second copy is downloaded.
+download_part() {
+    local gguf="$1" repo="$2" index="$3" total="$4"
+    [ -n "$repo" ] || { echo "  cannot download: unknown Hugging Face repo" >&2; return 1; }
+    local hf stem part cache found dest
+    hf=$(hf_bin) || { echo "  hf CLI not found (Unsloth Studio venv)" >&2; return 1; }
+    stem=$(basename "$gguf" | sed -E 's/-[0-9]{5}-of-[0-9]{5}\.gguf$//')
+    part=$(printf '%s-%05d-of-%05d.gguf' "$stem" "$index" "$total")
+    cache="$MODELS_DIR/hub"
+    case "$gguf" in
+        */hub/models--*) cache="${gguf%%/hub/models--*}/hub" ;;
+        */models--*)     cache="${gguf%%/models--*}" ;;
+    esac
+    echo "  downloading $repo/$part via hf"
+    "$hf" download "$repo" --include "$part" --cache-dir "$cache" -q >/dev/null 2>&1 || true
+    found=$(find "$cache" -path '*/snapshots/*' -name "$part" -print -quit 2>/dev/null || true)
+    [ -n "$found" ] || { echo "  download did not produce $part" >&2; return 1; }
+    dest="$(dirname "$gguf")/$part"
+    [ -e "$dest" ] && return 0
+    ln "$found" "$dest" 2>/dev/null || ln -s "$found" "$dest"
+}
+
+cmd_repair() {
+    local id="" convert=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --convert) convert=1; shift ;;
+            *) id="$1"; shift ;;
+        esac
+    done
+    [ -n "$id" ] || { echo "usage: gufo-store repair <id> [--convert]" >&2; exit 1; }
+    sync_registry; config_init
+    local m gguf repo problem
+    m=$(registry_models | jq -c --arg id "$id" 'select(.id == $id)')
+    [ -n "$m" ] || { echo "unknown model: $id (see gufo-store catalog)" >&2; exit 1; }
+    gguf=$(jq -r '.gguf' <<<"$m")
+    repo=$(jq -r '.repo // .gufo_repo // ""' <<<"$m")
+    problem=$(jq -r '.broken_reason // ""' <<<"$m")
+    if [ -n "$problem" ]; then
+        echo "$id: $problem"
+        local base stem expect i part
+        base=$(basename "$gguf")
+        if [[ "$base" =~ ^(.*)-([0-9]{5})-of-([0-9]{5})\.gguf$ ]]; then
+            stem="${BASH_REMATCH[1]}"; expect=$((10#${BASH_REMATCH[3]}))
+            for ((i = 1; i <= expect; i++)); do
+                part=$(printf '%s-%05d-of-%05d.gguf' "$stem" "$i" "$expect")
+                [ -e "$(dirname "$gguf")/$part" ] && continue
+                link_shared_part "$gguf" "$repo" "$i" "$expect" \
+                    || download_part "$gguf" "$repo" "$i" "$expect" \
+                    || { echo "could not obtain $part" >&2; exit 1; }
+            done
+        else
+            echo "cannot repair: $id is not a split set" >&2
+            exit 1
+        fi
+        problem=$(set_problem "$gguf")
+        if [ -n "$problem" ]; then
+            echo "still incomplete: $problem" >&2
+            exit 1
+        fi
+        echo "weights complete"
+    else
+        echo "$id: weights already complete"
+    fi
+
+    if [ "$convert" = 1 ]; then
+        if ! command -v gufo-dflash2-fix >/dev/null 2>&1; then
+            echo "warning: gufo-dflash2-fix not found; DFlash2 heads not checked" >&2
+        elif gufo-dflash2-fix --check "$gguf" >/dev/null 2>&1; then
+            echo "DFlash2 heads already Q8_0"
+        else
+            echo "converting token embedding + output head to Q8_0..."
+            gufo-dflash2-fix --in-place "$gguf"
+        fi
+    fi
+
+    rm -f "$REGISTRY"
+    sync_registry
+    echo "repaired $id"
+}
+
 cmd_reload() {
     local id="" runner="gufo"
     while [ $# -gt 0 ]; do
@@ -841,6 +1048,8 @@ cmd_set() {
     done
     [ -n "$id" ] || { echo "usage: gufo-store set <id> [--runner R] [--ctx N] ..." >&2; exit 1; }
     sync_registry; config_init
+    registry_models | jq -e --arg id "$id" 'select(.id == $id)' >/dev/null 2>&1 \
+        || { echo "unknown model: $id (see gufo-store catalog)" >&2; exit 1; }
 
     local jqargs=(--arg id "$id" --arg r "$runner")
     local filter='.models[$r] = (.models[$r] // {}) | .models[$r][$id] = ((.models[$r][$id] // {}) + '
@@ -883,11 +1092,18 @@ cmd_set() {
         exit 1
     fi
 
-    # Regenerate the unit so the next start/reload uses the new settings.
+    # Regenerate the unit so the next start/reload uses the new settings, and
+    # apply immediately when the model is already running (otherwise "save"
+    # looks like it did nothing).
     local unit; unit=$(render_unit "$id" "$runner") || exit 1
     systemctl --user daemon-reload
-    echo "saved settings for $id ($runner); unit $unit regenerated"
-    echo "apply with: gufo-store reload $id --runner $runner"
+    if systemctl --user is-active --quiet "$unit"; then
+        systemctl --user restart "$unit"
+        echo "saved settings for $id ($runner); $unit restarted"
+    else
+        echo "saved settings for $id ($runner); unit $unit regenerated"
+        echo "apply with: gufo-store reload $id --runner $runner"
+    fi
 }
 
 cmd_settings() {
@@ -901,10 +1117,10 @@ cmd_settings() {
     [ -n "$id" ] || { echo "usage: gufo-store settings <id> [--json]" >&2; exit 1; }
     sync_registry; config_init
     local out
-    out=$(jq --arg id "$id" '{
-        gufo: ((.defaults.gufo // {}) * ((.models.gufo[$id] // .models[$id].gufo) // {})),
-        vulkan: ((.defaults.vulkan // {}) * ((.models.vulkan[$id] // .models[$id].vulkan) // {}))
-    }' "$CONFIG")
+    out=$(jq -n \
+        --argjson gufo "$(model_settings "$id" gufo)" \
+        --argjson vulkan "$(model_settings "$id" vulkan)" \
+        '{gufo: $gufo, vulkan: $vulkan}')
     if $as_json; then jq -c . <<<"$out"; else echo "$out" | jq .; fi
 }
 
@@ -965,11 +1181,12 @@ case "${1:-}" in
     rescan)       rm -f "$REGISTRY"; sync_registry; echo "registry rebuilt" ;;
     run)          shift; cmd_run "$@" ;;
     stop)         shift; cmd_stop "$@" ;;
+    repair)       shift; cmd_repair "$@" ;;
     reload)       shift; cmd_reload "$@" ;;
     toggle-last)  cmd_toggle_last ;;
     set)          shift; cmd_set "$@" ;;
-    settings)     shift; cmd_settings "$@ " ;;
-    search)       shift; cmd_search "$@ " ;;
+    settings)     shift; cmd_settings "$@" ;;
+    search)       shift; cmd_search "$@" ;;
     install)      shift; exec gufo-models install "$@" ;;
     studio)       shift; cmd_studio "$@" ;;
     "" | -h | --help | help) usage ;;

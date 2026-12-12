@@ -75,6 +75,21 @@ Item {
 
   readonly property var models: (catalog && catalog.models) ? catalog.models : []
 
+  // Each runner has its own store: gufo lists models gufo installed (plus
+  // custom/farm dirs), while llama.cpp lists the GGUFs Unsloth Studio
+  // downloaded into the Hugging Face cache and plain local files. A model
+  // that is currently running stays visible on both tabs so it can be
+  // stopped from either one.
+  readonly property var shownModels: {
+    var out = []
+    var ms = root.models || []
+    for (var i = 0; i < ms.length; i++) {
+      var r = ((ms[i].runners || {})[root.selectedRunner]) || {}
+      if (r.available || root.isActive(ms[i])) out.push(ms[i])
+    }
+    return out
+  }
+
   implicitWidth: row.implicitWidth + 18
   implicitHeight: bar ? bar.barSize : 26
 
@@ -292,6 +307,17 @@ Item {
     root.panelOpen = false
   }
 
+  // Complete a broken model from an already-installed shared part or the Hub.
+  // On the gufo tab also rewrite the DFlash2 head tensors, so "repair" leaves
+  // the model actually runnable. Downloads/conversion are long, hence the
+  // floating terminal (same pattern as install).
+  function repairModel(m) {
+    var cmd = "gufo-store repair " + m.id
+    if (root.selectedRunner === "gufo") cmd += " --convert"
+    if (bar) bar.run("omarchy-launch-floating-terminal-with-presentation " + cmd)
+    root.panelOpen = false
+  }
+
   // ---- bar face ---------------------------------------------------------
   Rectangle {
     id: hoverBg
@@ -450,7 +476,7 @@ Item {
           spacing: 8
 
           Repeater {
-            model: root.models
+            model: root.shownModels
             delegate: RowLayout {
               width: modelCol.width
               spacing: 8
@@ -511,10 +537,17 @@ Item {
                   }
 
                   Button {
+                    text: "repair"
+                    visible: modelData.broken
+                    tooltipText: (modelData.broken_reason || "incomplete files") +
+                      " — complete them" + (modelData.repo ? " from " + modelData.repo : "")
+                    onClicked: root.repairModel(modelData)
+                  }
+                  Button {
                     text: root.isActive(modelData) ? "stop" : "run"
                     enabled: !modelData.broken
                     tooltipText: modelData.broken
-                      ? "files incomplete — reinstall before running"
+                      ? (modelData.broken_reason || "files incomplete") + " — repair first"
                       : ""
                     onClicked: root.isActive(modelData) ? root.stopModel(modelData) : root.runModel(modelData)
                   }
@@ -531,17 +564,56 @@ Item {
                   }
                 }
 
-                // Subtitle: quant + size (+ red incomplete marker when broken).
+                // Subtitle: quant + size + store, then the red reason when
+                // the weights are incomplete (repair button sits above).
                 Text {
-                  text: modelData.quant + " · " + modelData.size_gib + " GiB" +
-                        (modelData.broken ? " · incomplete — reinstall to run" : "")
+                  text: modelData.quant + " · " + modelData.size_gib + " GiB · " +
+                        (modelData.source === "unsloth" ? "unsloth"
+                         : modelData.source === "local" ? "local" : "gufo") +
+                        (modelData.broken
+                          ? " · " + (modelData.broken_reason || "incomplete") + " — repair to run"
+                          : "")
                   color: modelData.broken ? root.brokenColor : Commons.Color.muted
                   font.pixelSize: 10
                   Layout.alignment: Qt.AlignLeft
+                  wrapMode: Text.Wrap
+                  Layout.fillWidth: true
                 }
               }
             }
           }
+
+          // Empty store (e.g. Vulkan before anything was downloaded).
+          Text {
+            width: modelCol.width
+            visible: root.shownModels.length === 0
+            text: root.selectedRunner === "vulkan"
+              ? "No llama.cpp models yet. Download one in Unsloth Studio — it appears here automatically."
+              : "No gufo models yet. Install one below or with `gufo model install`."
+            color: Commons.Color.muted
+            font.pixelSize: 11
+            wrapMode: Text.Wrap
+          }
+        }
+      }
+
+      // The llama.cpp store is Unsloth Studio's: models are downloaded there
+      // and show up here from its Hugging Face cache.
+      RowLayout {
+        Layout.fillWidth: true
+        visible: root.selectedRunner === "vulkan"
+        spacing: 8
+        Text {
+          text: "llama.cpp models are managed by Unsloth Studio."
+          color: Commons.Color.muted
+          font.pixelSize: 11
+          wrapMode: Text.Wrap
+          Layout.fillWidth: true
+        }
+        Button {
+          text: "open studio"
+          tooltipText: "download / manage GGUF models for the Vulkan runner"
+          onClicked: root.launchStudio()
         }
       }
 
@@ -567,6 +639,7 @@ Item {
           Text { text: "context"; color: Commons.Color.muted; font.pixelSize: 11
                  Layout.preferredWidth: 88; Layout.alignment: Qt.AlignVCenter }
           TextField { text: root.dCtx; placeholderText: "0 = model default"
+            onTextEdited: root.dCtx = text
             onAccepted: root.saveSettings(); Layout.fillWidth: true }
         }
 
@@ -576,6 +649,7 @@ Item {
           Text { text: "port"; color: Commons.Color.muted; font.pixelSize: 11
                  Layout.preferredWidth: 88; Layout.alignment: Qt.AlignVCenter }
           TextField { text: root.dPort; placeholderText: "serve port"
+            onTextEdited: root.dPort = text
             onAccepted: root.saveSettings(); Layout.fillWidth: true }
         }
 
@@ -585,6 +659,7 @@ Item {
           Text { text: "temperature"; color: Commons.Color.muted; font.pixelSize: 11
                  Layout.preferredWidth: 88; Layout.alignment: Qt.AlignVCenter }
           TextField { text: root.dTemp; placeholderText: "sampling temp"
+            onTextEdited: root.dTemp = text
             onAccepted: root.saveSettings(); Layout.fillWidth: true }
         }
 
@@ -596,8 +671,10 @@ Item {
           RowLayout {
             Layout.fillWidth: true; spacing: 6
             TextField { text: root.dTopK; placeholderText: "k"
+              onTextEdited: root.dTopK = text
               onAccepted: root.saveSettings(); Layout.fillWidth: true }
             TextField { text: root.dTopP; placeholderText: "p"
+              onTextEdited: root.dTopP = text
               onAccepted: root.saveSettings(); Layout.fillWidth: true }
           }
         }
@@ -609,6 +686,7 @@ Item {
           Text { text: "speculative"; color: Commons.Color.muted; font.pixelSize: 11
                  Layout.preferredWidth: 88; Layout.alignment: Qt.AlignVCenter }
           TextField { text: root.dSpec; placeholderText: "dflash2 | mtp | off"
+            onTextEdited: root.dSpec = text
             onAccepted: root.saveSettings(); Layout.fillWidth: true }
         }
 
@@ -618,6 +696,7 @@ Item {
           Text { text: "drafter"; color: Commons.Color.muted; font.pixelSize: 11
                  Layout.preferredWidth: 88; Layout.alignment: Qt.AlignVCenter }
           TextField { text: root.dDflash; placeholderText: "DFlash2 drafter GGUF path"
+            onTextEdited: root.dDflash = text
             onAccepted: root.saveSettings(); Layout.fillWidth: true }
         }
 
@@ -627,6 +706,7 @@ Item {
           Text { text: "mmproj"; color: Commons.Color.muted; font.pixelSize: 11
                  Layout.preferredWidth: 88; Layout.alignment: Qt.AlignVCenter }
           TextField { text: root.dMmproj; placeholderText: "vision mmproj GGUF path"
+            onTextEdited: root.dMmproj = text
             onAccepted: root.saveSettings(); Layout.fillWidth: true }
         }
 
@@ -651,6 +731,7 @@ Item {
           Text { text: "GPU layers"; color: Commons.Color.muted; font.pixelSize: 11
                  Layout.preferredWidth: 88; Layout.alignment: Qt.AlignVCenter }
           TextField { text: root.dNgl; placeholderText: "ngl (99 = all)"
+            onTextEdited: root.dNgl = text
             onAccepted: root.saveSettings(); Layout.fillWidth: true }
         }
 
@@ -660,6 +741,7 @@ Item {
           Text { text: "batch"; color: Commons.Color.muted; font.pixelSize: 11
                  Layout.preferredWidth: 88; Layout.alignment: Qt.AlignVCenter }
           TextField { text: root.dBatch; placeholderText: "2048"
+            onTextEdited: root.dBatch = text
             onAccepted: root.saveSettings(); Layout.fillWidth: true }
         }
 
@@ -669,6 +751,7 @@ Item {
           Text { text: "threads"; color: Commons.Color.muted; font.pixelSize: 11
                  Layout.preferredWidth: 88; Layout.alignment: Qt.AlignVCenter }
           TextField { text: root.dThreads; placeholderText: "0 = auto"
+            onTextEdited: root.dThreads = text
             onAccepted: root.saveSettings(); Layout.fillWidth: true }
         }
 
@@ -686,19 +769,26 @@ Item {
         }
       }
 
-      // HF search.
-      Rectangle { height: 1; Layout.fillWidth: true; color: Commons.Color.popups.border }
+      // HF search + install for the gufo store. The Vulkan store is filled by
+      // Unsloth Studio instead (button above), so this section is gufo-only.
+      Rectangle {
+        height: 1; Layout.fillWidth: true
+        color: Commons.Color.popups.border
+        visible: root.selectedRunner === "gufo"
+      }
 
       Text {
-        text: "Search Hugging Face (GGUF)"
+        text: "Search Hugging Face (GGUF, gufo store)"
         color: Commons.Color.muted
         font.pixelSize: 11
         font.bold: true
+        visible: root.selectedRunner === "gufo"
       }
 
       RowLayout {
         Layout.fillWidth: true
         spacing: 8
+        visible: root.selectedRunner === "gufo"
         TextField {
           id: searchField
           Layout.fillWidth: true
@@ -719,7 +809,7 @@ Item {
         contentHeight: searchCol.implicitHeight
         clip: true
         boundsBehavior: Flickable.StopAtBounds
-        visible: root.searchResults.length > 0
+        visible: root.selectedRunner === "gufo" && root.searchResults.length > 0
 
         Column {
           id: searchCol
