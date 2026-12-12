@@ -35,9 +35,14 @@ if ! rpm -q zen-browser >/dev/null 2>&1; then
 fi
 
 ## Make Zen the default browser for new accounts so the browser keybinds and
-## omarchy-launch-browser work out of the box. The Fedora package's desktop id
-## is app.zen_browser.zen.desktop; Omarchy's helpers look for zen.desktop, so
-## symlink that id next to it.
+## omarchy-launch-browser work out of the box. The Fedora package ships its
+## desktop entry as app.zen_browser.zen.desktop, and that is what we point
+## mimeapps.list at -- so SUPER+SHIFT+B and xdg-open resolve to the real entry.
+## We deliberately do NOT also drop a zen.desktop alias next to it: the app
+## launcher enumerates every .desktop file, so a second entry describing the
+## same app lists Zen twice in the app grid. (Upstream's `omarchy default
+## browser zen` expects a zen.desktop id; the default is already Zen, so that
+## command is not needed here, and re-creating the alias would re-duplicate it.)
 mkdir -p /etc/skel/.config
 cat > /etc/skel/.config/mimeapps.list <<'EOF'
 [Default Applications]
@@ -47,7 +52,6 @@ x-scheme-handler/https=app.zen_browser.zen.desktop
 x-scheme-handler/about=app.zen_browser.zen.desktop
 x-scheme-handler/unknown=app.zen_browser.zen.desktop
 EOF
-ln -sf app.zen_browser.zen.desktop /usr/share/applications/zen.desktop
 
 ### Install Hyprland desktop pieces
 # Hyprland, xdg-desktop-portal-hyprland and the rest of the compositor stack are
