@@ -75,6 +75,16 @@ RUN --mount=type=bind,from=ctx,source=/quickshell-install.sh,target=/tmp/quicksh
 RUN --mount=type=bind,from=ctx,source=/desktop-mode.sh,target=/tmp/desktop-mode.sh \
     bash /tmp/desktop-mode.sh
 
+### Keep Game Mode launchable when switching from Desktop Mode
+## Omarchy's Hyprland autostart pushes the desktop session's WAYLAND_DISPLAY
+## into the systemd user manager, and SDDM starts the Game Mode session as a
+## user service that inherits it -- gamescope then exits trying to reconnect to
+## the dead socket, and gamescope-session-plus's crash recovery bounces the
+## switch straight back to Hyprland. See build_files/gamemode-session-fix.sh
+## for the full mechanism and the patch it applies to the session script.
+RUN --mount=type=bind,from=ctx,source=/gamemode-session-fix.sh,target=/tmp/gamemode-session-fix.sh \
+    bash /tmp/gamemode-session-fix.sh
+
 ### Omarchy 4.x Hyprland config + Quickshell shell
 ## Installs Omarchy's Lua Hyprland config, its themes, the Quickshell shell
 ## tree, the menu definition, and the helper scripts the desktop reaches --

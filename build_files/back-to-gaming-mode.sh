@@ -28,11 +28,34 @@ if command -v steam >/dev/null 2>&1; then
     sleep 1
 fi
 
+# 1) Tell SteamOS which session to log into next. This rewrites the SDDM
+#    autologin conf (and, on the persistent path, the default login mode), but
+#    it does NOT end the session that is running right now: steamos-manager only
+#    stops graphical-session.target, and this image's Hyprland session is a plain
+#    sddm-helper child that is not part of that unit graph, so it would survive
+#    and the switch would never complete.
 if [[ ${OMARCHY_GAMING_MODE_ONESHOT:-0} == 1 ]]; then
-    exec steamosctl switch-to-game-mode
+    steamosctl switch-to-game-mode
+else
+    steamos-session-select gamescope
 fi
 
-exec steamos-session-select gamescope
+# 2) End the Hyprland session so SDDM relogins into the session selected above.
+#    Hyprland 0.57 uses the Lua dispatcher API: dispatch takes a Lua expression,
+#    so the classic name form (`hyprctl dispatch exit`) is rejected with
+#    "expected a dispatcher (e.g. hl.dsp.window.close())". The call below is the
+#    same one Omarchy's own greeter.lua makes. The clean exit writes "end" to the
+#    start-hyprland watchdog, which logs "Hyprland exit cleanly." and exits,
+#    sddm-helper's session command completes, the session scope ends, and SDDM
+#    (Relogin=true) re-reads the autologin conf steamosctl just wrote and starts
+#    the Game Mode session.
+#    (Upstream's GNOME desktop is a systemd user session bound to
+#    graphical-session.target, so steamos-manager's target-stop ends it there;
+#    Hyprland is not, so we end it explicitly. loginctl terminate-session is not
+#    an option: it would prompt for admin auth via polkit.)
+if command -v hyprctl >/dev/null 2>&1; then
+    hyprctl dispatch 'hl.dsp.exit()'
+fi
 EOF
 chmod 0755 /usr/bin/back-to-gaming-mode
 
@@ -78,7 +101,7 @@ choice=$(pick \
 case "$choice" in
     "Back to Gaming Mode") exec back-to-gaming-mode ;;
     "Lock")               exec hyprlock ;;
-    "Logout")             exec hyprctl dispatch exit ;;
+    "Logout")             exec hyprctl dispatch 'hl.dsp.exit()' ;;
     "Reboot")             exec systemctl reboot ;;
     "Shutdown")           exec systemctl poweroff ;;
 esac
