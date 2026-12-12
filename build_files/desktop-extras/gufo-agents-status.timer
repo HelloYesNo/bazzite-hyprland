@@ -1,0 +1,9 @@
+[Unit]
+Description=Run gufo-agents-status every 10 seconds
+
+[Timer]
+OnBootSec=20
+OnUnitActiveSec=10
+
+[Install]
+WantedBy=timers.target

@@ -62,6 +62,14 @@ dnf5 install -y --setopt=install_weak_deps=False \
     xdg-desktop-portal-gtk \
     nerd-fonts
 
+### Screen recording + file manager
+## omarchy-capture-screenrecording falls back to wf-recorder when
+## gpu-screen-recorder is absent, so baking wf-recorder makes Omarchy's default
+## ALT + PRINT recording work as-is. Nautilus stands in for folio (Omarchy's
+## file manager), which has no Fedora build; the skel bindings rebind to it.
+dnf5 install -y --setopt=install_weak_deps=False \
+    wf-recorder nautilus
+
 ### Disable the COPRs again, so they do not stay enabled on the final image
 for copr in \
     kambiz/hyprland-stack \

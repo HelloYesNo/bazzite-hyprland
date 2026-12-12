@@ -131,3 +131,40 @@ RestartSec=5
 WantedBy=default.target
 EOF
 chmod 0644 /etc/skel/.config/systemd/user/gufo-serve-qwen4.service
+
+### Second quant variant: IQ2_S (shipped, stopped; mutually exclusive)
+## Same Qwen4-35B-A3B at 2.75 bpw: 11.88 GB on GPU (vs 14.03 GB for IQ3_XXS),
+## 95.3% of the base model's task average -- a smaller GTT/RAM footprint for
+## tight budgets or longer context headroom. The DFlash2 draft and the mmproj
+## serve every build, so this unit reuses them. Only one gufo server may run
+## at a time (port 8766 + shared GTT budget); swap with:
+##   systemctl --user stop gufo-serve-qwen4 && systemctl --user start gufo-serve-qwen4-iq2s
+## The bar's local-AI widget tracks both units; its toggle stops whichever is
+## up and starts the IQ3_XXS default.
+mkdir -p /etc/skel/.config/systemd/user
+cat > /etc/skel/.config/systemd/user/gufo-serve-qwen4-iq2s.service <<'EOF'
+[Unit]
+Description=gufo Qwen4-35B-A3B IQ2_S OpenAI-compatible LLM server (port 8766)
+Documentation=https://github.com/gufo-org/gufo
+# Smaller GSQ-RCO build of the served Qwen4-35B-A3B: 2.75 bpw, 11.88 GB on GPU
+# (vs 14.03 GB for IQ3_XXS), 95.3% of base-model task average. The DFlash2
+# draft and the mmproj serve every build, so this unit reuses them.
+# Only one gufo server may run at a time (port 8766 + shared GTT budget):
+#   systemctl --user stop gufo-serve-qwen4 && systemctl --user start gufo-serve-qwen4-iq2s
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/gufo serve llm \
+  -m /run/media/system/SPACE/Models/gufo/ISTA-DASLab-Qwen4-35B-A3B-GSQ-RCO-GGUF/Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf \
+  --served-model-name Qwen4-35B-A3B \
+  --speculative dflash2 \
+  --dflash-model /run/media/system/SPACE/Models/gufo/ISTA-DASLab-Qwen4-35B-A3B-GSQ-RCO-GGUF/Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf \
+  --mmproj /run/media/system/SPACE/Models/gufo/ISTA-DASLab-Qwen4-35B-A3B-GSQ-RCO-GGUF/mmproj-Qwen4-35B-A3B-BF16.gguf \
+  -p 8766 -c 128000
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+EOF
+chmod 0644 /etc/skel/.config/systemd/user/gufo-serve-qwen4-iq2s.service

@@ -1,0 +1,207 @@
+#!/usr/bin/env bash
+# gufo-models -- browse and install GGUF models from Hugging Face for gufo.
+#
+# gufo's own `model install` only accepts models its extensions offer; arbitrary
+# Hugging Face repos are rejected ("no extension offers a model ..."). This
+# bridges the gap: search the Hub for GGUF repos, download any of them into the
+# gufo model directory ($GUFO_MODELS_DIR, else ~/.local/share/gufo/models), and
+# serve them or register a stopped systemd unit for on-demand use.
+set -euo pipefail
+
+API="https://huggingface.co/api"
+MODELS_DIR="${GUFO_MODELS_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/gufo/models}"
+CUSTOM_DIR="$MODELS_DIR/custom"
+
+usage() {
+    cat <<'USAGE'
+gufo-models -- browse/install GGUF models for gufo
+
+  gufo-models search [QUERY]         Search Hugging Face for GGUF repos
+  gufo-models files <OWNER/REPO>     List the repo's GGUF files + sizes
+  gufo-models install <OWNER/REPO>   Download a repo (or one file) into the model dir
+      -f FILE       exact GGUF file (split parts are pulled together)
+      -q PATTERN    prefer files matching a quant pattern (e.g. Q4_K_M)
+      -d DIR        destination directory (default: <models>/custom)
+  gufo-models list                   Installed custom models + gufo's own list
+  gufo-models serve <PATH> [PORT]    Serve a GGUF with gufo (default port 8767)
+  gufo-models unit <PATH> [--port N] [--name ID]
+                                     Write a stopped systemd user unit for it
+USAGE
+}
+
+need() {
+    command -v "$1" >/dev/null 2>&1 || { echo "missing required tool: $1" >&2; exit 1; }
+}
+
+repo_files() {
+    curl -fsS --max-time 20 "$API/models/$1/tree/main?recursive=true" \
+        | jq -r '.[] | select(.type == "file") | select(.path | test("\\.gguf$")) | .path'
+}
+
+cmd_search() {
+    need curl
+    need jq
+    local q="${*:-}"
+    local qenc=""
+    if [ -n "$q" ]; then
+        qenc=$(jq -rn --arg q "$q" '$q | @uri')
+    fi
+    curl -fsS --max-time 20 "$API/models?filter=gguf&sort=downloads&limit=20${qenc:+&search=$qenc}" \
+        | jq -r '.[] | "\((.downloads / 1000) | round)k dl  \(.likes) likes  \(.id)"'
+}
+
+cmd_files() {
+    need curl
+    need jq
+    local repo="${1:?usage: gufo-models files <OWNER/REPO>}"
+    repo_files "$repo" \
+        | while read -r path; do
+            local size
+            size=$(curl -fsS --max-time 20 "$API/models/$repo/tree/main?recursive=true" \
+                   | jq -r --arg p "$path" '.[] | select(.path == $p) | .size')
+            awk -v s="$size" -v p="$path" 'BEGIN { printf "%8.2f GiB  %s\n", s / 1073741824, p }'
+        done
+}
+
+cmd_install() {
+    need curl
+    need jq
+    local repo="" file="" quant="" dir="$CUSTOM_DIR"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -f) file="$2"; shift 2 ;;
+            -q) quant="$2"; shift 2 ;;
+            -d) dir="$2"; shift 2 ;;
+            *) repo="$1"; shift ;;
+        esac
+    done
+    if [ -z "$repo" ]; then
+        usage
+        exit 1
+    fi
+
+    local candidates
+    candidates=$(repo_files "$repo")
+    if [ -z "$candidates" ]; then
+        echo "no GGUF files in $repo" >&2
+        exit 1
+    fi
+
+    local selected=""
+    if [ -n "$file" ]; then
+        selected="$file"
+        # Split models: a -00001-of-00002 part is useless alone; pull the rest.
+        if [[ "$file" =~ -[0-9]{5}-of-[0-9]{5} ]]; then
+            local total="${file##*-of-}"
+            total="${total%.gguf}"
+            selected=$(grep -E -- "-[0-9]{5}-of-${total}\.gguf$" <<<"$candidates" | tr '\n' ' ')
+        fi
+    elif [ -n "$quant" ]; then
+        selected=$(grep -iE -- "$quant" <<<"$candidates" | tr '\n' ' ')
+        if [ -z "$selected" ]; then
+            echo "no files in $repo match quant pattern '$quant'" >&2
+            exit 1
+        fi
+    else
+        local n
+        n=$(wc -l <<<"$candidates")
+        if [ "$n" -gt 1 ] && command -v fzf >/dev/null 2>&1; then
+            selected=$(fzf --prompt="pick GGUF in $repo > " <<<"$candidates")
+        elif [ "$n" -gt 1 ]; then
+            echo "$repo has multiple GGUF files; pass -f FILE or -q PATTERN:" >&2
+            sed 's/^/  /' <<<"$candidates"
+            exit 1
+        else
+            selected="$candidates"
+        fi
+    fi
+
+    local dest="$dir/${repo##*/}"
+    mkdir -p "$dest"
+    local f name
+    for f in $selected; do
+        name="${f##*/}"
+        echo "downloading $repo/$f -> $dest/$name"
+        curl -fL -C - -o "$dest/$name" "https://huggingface.co/$repo/resolve/main/$f"
+    done
+    echo
+    echo "installed into: $dest"
+    echo "serve it with:  gufo-models serve $dest/<file>"
+    echo "or register an on-demand unit:  gufo-models unit $dest/<file>"
+}
+
+cmd_list() {
+    echo "custom models in $CUSTOM_DIR:"
+    if [ -d "$CUSTOM_DIR" ]; then
+        find "$CUSTOM_DIR" -name '*.gguf' -printf '%s %p\n' 2>/dev/null \
+            | awk '{ printf "%8.2f GiB  %s\n", $1 / 1073741824, $2 }'
+    else
+        echo "  (none yet)"
+    fi
+    echo
+    echo "gufo-managed models:"
+    gufo model list 2>/dev/null || true
+}
+
+cmd_serve() {
+    local path="${1:?usage: gufo-models serve <PATH> [PORT]}"
+    local port="${2:-8767}"
+    local name
+    name=$(basename "$path")
+    name="${name%.gguf}"
+    exec gufo serve llm -m "$path" --served-model-name "$name" -p "$port"
+}
+
+cmd_unit() {
+    local path="" port=8767 name=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --port) port="$2"; shift 2 ;;
+            --name) name="$2"; shift 2 ;;
+            *) path="$1"; shift ;;
+        esac
+    done
+    if [ -z "$path" ]; then
+        usage
+        exit 1
+    fi
+    if [ -z "$name" ]; then
+        name=$(basename "$path")
+        name="${name%.gguf}"
+    fi
+    local slug
+    slug=$(echo "$name" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9' '-' | sed 's/--*/-/g; s/^-//; s/-$//')
+    local unit="gufo-serve-$slug.service"
+    mkdir -p "$HOME/.config/systemd/user"
+    cat > "$HOME/.config/systemd/user/$unit" <<EOF
+[Unit]
+Description=gufo LLM server: $name (port $port)
+Documentation=https://github.com/gufo-org/gufo
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/gufo serve llm \\
+  -m $path \\
+  --served-model-name $name \\
+  -p $port
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+EOF
+    systemctl --user daemon-reload
+    echo "wrote ~/.config/systemd/user/$unit (stopped; start it with:"
+    echo "  systemctl --user start $unit)"
+}
+
+case "${1:-}" in
+    search) shift; cmd_search "$@" ;;
+    files) shift; cmd_files "$@" ;;
+    install) shift; cmd_install "$@" ;;
+    list) cmd_list ;;
+    serve) shift; cmd_serve "$@" ;;
+    unit) shift; cmd_unit "$@" ;;
+    "" | -h | --help | help) usage ;;
+    *) usage; exit 1 ;;
+esac

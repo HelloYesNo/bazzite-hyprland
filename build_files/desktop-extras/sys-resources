@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# One-line system stats for the bar's resources widget.
+# Emits: cpu= gpu= ram_used= ram_total= vram_used= vram_total= gtt_used=
+#        gtt_total= cores= load=
+# (KiB for ram_*, bytes for the *_used/*_total memory fields; load as a/b/c;
+#  cores as comma-separated per-core percentages, core0 first.)
+#
+# CPU is the aggregate "cpu" line of /proc/stat, which sums jiffies over every
+# core -- so the percentage is the average utilisation across all cores, the
+# same number btop shows for total CPU. Per-core lines give the btop-style
+# breakdown.
+set -euo pipefail
+
+# /proc/stat: cpu user nice system idle iowait irq softirq steal guest guest_nice
+read -r _ user nice system idle iowait irq softirq steal _ < /proc/stat
+busy1=$((user + nice + system + irq + softirq + steal))
+idle1=$((idle + iowait))
+total1=$((busy1 + idle1))
+
+# Per-core snapshots (cpu0..cpuN lines follow the aggregate line; skip it).
+declare -A cb1 ci1
+while read -r name user nice system idle iowait irq softirq steal _; do
+    [[ "$name" == cpu[0-9]* ]] || continue
+    cb1[$name]=$((user + nice + system + irq + softirq + steal))
+    ci1[$name]=$((idle + iowait))
+done < <(tail -n +2 /proc/stat)
+
+sleep 0.4
+
+read -r _ user nice system idle iowait irq softirq steal _ < /proc/stat
+busy2=$((user + nice + system + irq + softirq + steal))
+idle2=$((idle + iowait))
+total2=$((busy2 + idle2))
+
+dt=$((total2 - total1))
+di=$((idle2 - idle1))
+cpu=0
+if [ "$dt" -gt 0 ]; then
+    cpu=$(( 100 * (dt - di) / dt ))
+fi
+
+cores=""
+while read -r name user nice system idle iowait irq softirq steal _; do
+    [[ "$name" == cpu[0-9]* ]] || continue
+    b=$((user + nice + system + irq + softirq + steal))
+    i=$((idle + iowait))
+    dtt=$((b - ${cb1[$name]}))
+    dii=$((i - ${ci1[$name]}))
+    dtc=$((dtt + dii))
+    c=0
+    if [ "$dtc" -gt 0 ]; then
+        c=$(( 100 * dtt / dtc ))
+    fi
+    cores="${cores:+$cores,}$c"
+done < <(tail -n +2 /proc/stat)
+
+# GPU busy percent: first DRM card that exposes it (Strix Halo is card1 here,
+# card0 may not exist at all).
+gpu=0
+for p in /sys/class/drm/card*/device/gpu_busy_percent; do
+    if [ -r "$p" ]; then
+        gpu=$(cat "$p")
+        break
+    fi
+done
+
+# RAM: MemTotal minus MemAvailable.
+ram_total=$(awk '/^MemTotal:/{print $2}' /proc/meminfo)
+ram_avail=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)
+ram_used=$((ram_total - ram_avail))
+
+# VRAM (dedicated carve-out) and GTT (shared GPU memory on unified-memory
+# APUs -- the number that matters on Strix Halo).
+vram_used=0
+vram_total=0
+gtt_used=0
+gtt_total=0
+for d in /sys/class/drm/card*/device; do
+    if [ -r "$d/mem_info_vram_total" ]; then
+        vram_used=$(cat "$d/mem_info_vram_used")
+        vram_total=$(cat "$d/mem_info_vram_total")
+        if [ -r "$d/mem_info_gtt_used" ]; then
+            gtt_used=$(cat "$d/mem_info_gtt_used")
+        fi
+        if [ -r "$d/mem_info_gtt_total" ]; then
+            gtt_total=$(cat "$d/mem_info_gtt_total")
+        fi
+        break
+    fi
+done
+
+load=$(cut -d' ' -f1-3 /proc/loadavg | tr ' ' '/')
+
+echo "cpu=$cpu gpu=$gpu ram_used=$ram_used ram_total=$ram_total vram_used=$vram_used vram_total=$vram_total gtt_used=$gtt_used gtt_total=$gtt_total cores=$cores load=$load"

@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Keep ~/.local/state/omarchy/agent-local/status.json in step with the gufo
+# service so the Omarchy agents panel lists the local model (name, context,
+# decode speed) even though omarchy-local-ai / omarchy-models are not installed
+# on this Bazzite image. The shell's local-models plugin watches this file.
+set -euo pipefail
+
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/agent-local"
+OUT="$STATE/status.json"
+
+# The served model has two interchangeable units (different GSQ-RCO quants of
+# the same Qwen4-35B-A3B, same DFlash2 draft + mmproj); only one runs at a
+# time. Report whichever is active.
+UNITS=(gufo-serve-qwen4.service gufo-serve-qwen4-iq2s.service)
+
+unit_state="inactive"
+sub_state="stopped"
+active_unit="${UNITS[0]}"
+model_key="qwen4-35b-a3b-iq3-xxs"
+model_name="Qwen4-35B-A3B IQ3_XXS (gufo, DFlash2)"
+for u in "${UNITS[@]}"; do
+    if systemctl --user is-active --quiet "$u"; then
+        unit_state="active"
+        sub_state="running"
+        active_unit="$u"
+        if [[ "$u" == "gufo-serve-qwen4-iq2s.service" ]]; then
+            model_key="qwen4-35b-a3b-iq2-s"
+            model_name="Qwen4-35B-A3B IQ2_S (gufo, DFlash2)"
+        fi
+        break
+    fi
+done
+
+# Decode speed: the most recent measured decode_tps from the service journal
+# (live number once the server has served a request); fall back to the last
+# benchmarked value.
+tps=$(journalctl --user -u "$active_unit" -n 400 --no-pager 2>/dev/null \
+      | grep -oE 'decode_tps=[0-9.]+' | tail -1 | cut -d= -f2 || true)
+if [ -z "$tps" ]; then
+    tps=64.6
+fi
+
+ctx=128000
+
+new=$(printf '{\n  "models": {\n    "%s": {\n      "recipe": "%s",\n      "unit": "%s",\n      "sub_state": "%s",\n      "kind": "text",\n      "name": "%s",\n      "vendor": "local",\n      "decode_tok_s": %s,\n      "ctx": %s\n    }\n  }\n}\n' \
+    "$model_key" "$model_key" "$active_unit" "$sub_state" "$model_name" "$tps" "$ctx")
+
+# Only rewrite when the content actually changes: the plugin watches the file
+# and a rewrite storm would rebuild the panel for nothing.
+if [ ! -f "$OUT" ] || [ "$(cat "$OUT")" != "$new" ]; then
+    mkdir -p "$STATE"
+    printf '%s\n' "$new" > "$OUT"
+fi
