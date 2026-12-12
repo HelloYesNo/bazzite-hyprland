@@ -9,16 +9,22 @@ import qs.Ui
 // Local AI bar widget + model-store popout.
 //
 //   left-click   opens the store panel: pick a runner (gufo / llama.cpp Vulkan),
-//                run/stop/reload a downloaded model, edit its run settings,
-//                search Hugging Face and install new GGUF repos.
+//                run/stop/reload a downloaded model, edit its per-runner settings
+//                (context, sampling, speculative drafter, mmproj, vision), search
+//                Hugging Face and install new GGUF repos, and launch the
+//                Unsloth Studio desktop app.
 //   right-click  quick toggle of the LAST-used model: start it if stopped,
 //                unload it if running, using its saved settings + runner.
 //
 // All model actions go through the `gufo-store` CLI (catalog / run / stop /
-// reload / set / toggle-last / search), resolved on PATH (~/.local/bin here,
-// /usr/bin in the baked image). The catalog is polled so the status pills and
-// the on/off readout stay live. The Vulkan runner uses the Unsloth-managed
+// reload / set / toggle-last / search / studio), resolved on PATH (~/.local/bin
+// here, /usr/bin in the baked image). The catalog is polled so the status pills
+// and the on/off readout stay live. The Vulkan runner uses the Unsloth-managed
 // llama.cpp build (~/.unsloth/llama.cpp), which Unsloth refreshes itself.
+//
+// A running model is accented in tokyo-night green (#9ece6a) so it stands out
+// from stopped/incomplete entries; incomplete downloads get a red marker and
+// their run button is disabled.
 Item {
   id: root
 
@@ -27,6 +33,11 @@ Item {
   property var settings
 
   property string robot: "󰙜"
+
+  // Running-model accent (tokyo-night green). Commons.Color has no green token,
+  // so this is pinned deliberately to read as "this model is live".
+  readonly property color runAccent: "#9ece6a"
+  readonly property color brokenColor: "#f38ba8"
 
   // ---- live state -------------------------------------------------------
   property var catalog: null            // parsed `gufo-store catalog` JSON
@@ -56,6 +67,9 @@ Item {
   property string dBatch: ""
   property string dThreads: ""
   property string dSpec: ""
+  property string dDflash: ""           // speculative drafter GGUF path (gufo)
+  property string dMmproj: ""           // vision mmproj GGUF path (gufo)
+  property string dVision: ""           // "on" | "off" (gufo)
 
   readonly property var models: (catalog && catalog.models) ? catalog.models : []
 
@@ -182,6 +196,19 @@ Item {
     onTriggered: root.refresh()
   }
 
+  // ---- helpers ----------------------------------------------------------
+  function isActive(m) {
+    var r = m.runners || {}
+    return (r.gufo && r.gufo.active) || (r.vulkan && r.vulkan.active)
+  }
+
+  function activeRunnerName(m) {
+    var r = m.runners || {}
+    if (r.gufo && r.gufo.active) return "gufo"
+    if (r.vulkan && r.vulkan.active) return "vulkan"
+    return ""
+  }
+
   // ---- actions ----------------------------------------------------------
   function toggleLast() {
     root.act(["toggle-last"])
@@ -199,9 +226,10 @@ Item {
     root.act(["reload", m.id, "--runner", root.selectedRunner])
   }
 
-  function isActive(m) {
-    var r = m.runners || {}
-    return (r.gufo && r.gufo.active) || (r.vulkan && r.vulkan.active)
+  function launchStudio() {
+    // Fire-and-forget: cmd_studio detaches the AppImage via setsid.
+    if (bar) bar.run("gufo-store studio")
+    else root.act(["studio"])
   }
 
   function openSettings(m) {
@@ -215,7 +243,10 @@ Item {
     root.dNgl = s.ngl !== undefined ? String(s.ngl) : ""
     root.dBatch = s.batch !== undefined ? String(s.batch) : ""
     root.dThreads = s.threads !== undefined ? String(s.threads) : ""
-    root.dSpec = s.speculative !== undefined ? String(s.speculative) : ""
+    root.dSpec = s.speculative !== undefined && s.speculative !== null ? String(s.speculative) : ""
+    root.dDflash = s.dflash_model !== undefined && s.dflash_model !== null ? String(s.dflash_model) : ""
+    root.dMmproj = s.mmproj !== undefined && s.mmproj !== null ? String(s.mmproj) : ""
+    root.dVision = s.vision === true ? "on" : "off"
   }
 
   function saveSettings() {
@@ -231,10 +262,18 @@ Item {
       if (root.dNgl) args = args.concat(["--ngl", root.dNgl])
       if (root.dBatch) args = args.concat(["--batch", root.dBatch])
       if (root.dThreads) args = args.concat(["--threads", root.dThreads])
-    } else if (root.dSpec) {
-      args = args.concat(["--speculative", root.dSpec])
+    } else {
+      // gufo: speculative drafter + vision (mmproj)
+      if (root.dSpec) args = args.concat(["--speculative", root.dSpec])
+      if (root.dDflash) args = args.concat(["--dflash-model", root.dDflash])
+      if (root.dMmproj) args = args.concat(["--mmproj", root.dMmproj])
+      args = args.concat(["--vision", root.dVision === "on" ? "on" : "off"])
     }
     root.act(args)
+  }
+
+  function toggleVision() {
+    root.dVision = (root.dVision === "on") ? "off" : "on"
   }
 
   function doSearch() {
@@ -271,7 +310,7 @@ Item {
     Text {
       text: root.robot
       visible: !bar || !bar.vertical
-      color: bar ? bar.foreground : "white"
+      color: root.active ? root.runAccent : (bar ? bar.foreground : "white")
       opacity: root.active ? 1 : 0.45
       font.family: bar ? bar.fontFamily : "monospace"
       font.pixelSize: 13
@@ -282,9 +321,7 @@ Item {
         ? (root.tps > 0 ? root.tps.toFixed(0) + " t/s" : "on")
         : "off"
       visible: !bar || !bar.vertical
-      color: root.active
-        ? (bar ? bar.foreground : "white")
-        : (bar ? bar.urgent : "#f38ba8")
+      color: root.active ? root.runAccent : (bar ? bar.urgent : "#f38ba8")
       font.family: bar ? bar.fontFamily : "monospace"
       font.pixelSize: 12
     }
@@ -321,14 +358,14 @@ Item {
     // panel would flash open and shut. We dismiss via the widget toggle and a
     // close button instead — the same no-grab philosophy as KeyboardPanel.
     triggerMode: "manual"
-    contentWidth: 460
+    contentWidth: 480
     contentHeight: storePanel.fittedContentHeight(bodyCol.implicitHeight)
 
     ColumnLayout {
       id: bodyCol
       spacing: 10
 
-      // Header: title + runner toggle.
+      // Header: title + Studio launch + close.
       RowLayout {
         Layout.fillWidth: true
         spacing: 8
@@ -343,15 +380,9 @@ Item {
         Item { Layout.fillWidth: true }
 
         Button {
-          text: "gufo"
-          selected: root.selectedRunner === "gufo"
-          onClicked: { root.selectedRunner = "gufo"; root.runnerChosen = true }
-        }
-        Button {
-          text: "llama.cpp"
-          selected: root.selectedRunner === "vulkan"
-          tooltipText: "Unsloth-managed Vulkan llama.cpp"
-          onClicked: { root.selectedRunner = "vulkan"; root.runnerChosen = true }
+          text: "Unsloth Studio ↗"
+          tooltipText: "Open the Unsloth Studio desktop app"
+          onClicked: root.launchStudio()
         }
         Button {
           text: "✕"
@@ -360,10 +391,36 @@ Item {
         }
       }
 
+      // Runner toggle.
+      RowLayout {
+        Layout.fillWidth: true
+        spacing: 8
+
+        Text {
+          text: "Runner:"
+          color: Commons.Color.muted
+          font.pixelSize: 11
+          Layout.alignment: Qt.AlignVCenter
+        }
+        Button {
+          text: "gufo"
+          selected: root.selectedRunner === "gufo"
+          tooltipText: "gufo — ROCm, DFlash2 speculative decoding, vision via mmproj"
+          onClicked: { root.selectedRunner = "gufo"; root.runnerChosen = true }
+        }
+        Button {
+          text: "llama.cpp"
+          selected: root.selectedRunner === "vulkan"
+          tooltipText: "Unsloth-managed llama.cpp (Vulkan) — no DFlash2"
+          onClicked: { root.selectedRunner = "vulkan"; root.runnerChosen = true }
+        }
+        Item { Layout.fillWidth: true }
+      }
+
       Text {
         text: root.selectedRunner === "gufo"
-          ? "Runner: gufo (ROCm, DFlash2 speculative decoding)"
-          : "Runner: llama.cpp (Vulkan, Unsloth build — no DFlash2)"
+          ? "gufo: ROCm GPU, DFlash2 speculative drafting, image input via mmproj."
+          : "llama.cpp: Unsloth-managed Vulkan build (no DFlash2 drafter / mmproj)."
         color: Commons.Color.muted
         font.pixelSize: 11
         Layout.fillWidth: true
@@ -380,7 +437,7 @@ Item {
 
       Flickable {
         Layout.fillWidth: true
-        Layout.preferredHeight: Math.min(220, modelCol.implicitHeight)
+        Layout.preferredHeight: Math.min(240, modelCol.implicitHeight)
         contentHeight: modelCol.implicitHeight
         clip: true
         boundsBehavior: Flickable.StopAtBounds
@@ -388,83 +445,105 @@ Item {
         Column {
           id: modelCol
           width: parent.width
-          spacing: 6
+          spacing: 8
 
           Repeater {
             model: root.models
-            delegate: ColumnLayout {
+            delegate: RowLayout {
               width: modelCol.width
-              spacing: 2
+              spacing: 8
 
               required property var modelData
 
-              // Top line: label + status pill + actions, right-aligned.
-              RowLayout {
+              // Left accent bar — green while the model is running.
+              Rectangle {
+                Layout.preferredWidth: 3
+                Layout.fillHeight: true
+                radius: 2
+                color: root.runAccent
+                opacity: root.isActive(modelData) ? 0.85 : 0
+              }
+
+              ColumnLayout {
                 Layout.fillWidth: true
-                spacing: 8
+                spacing: 2
 
-                Text {
-                  text: modelData.label
-                  color: Commons.Color.popups.text
-                  font.pixelSize: 12
-                  elide: Text.ElideRight
+                // Top line: label + status pill + actions, right-aligned.
+                RowLayout {
                   Layout.fillWidth: true
-                  Layout.alignment: Qt.AlignVCenter
-                }
+                  spacing: 8
 
-                // status pill
-                Rectangle {
-                  width: statusRow.implicitWidth + 12
-                  height: 18
-                  radius: 9
-                  color: root.isActive(modelData) ? Commons.Color.accent : "transparent"
-                  opacity: root.isActive(modelData) ? 0.18 : 1
-                  border.color: root.isActive(modelData) ? Commons.Color.accent : Commons.Color.muted
-                  border.width: 1
-                  Layout.alignment: Qt.AlignVCenter
+                  Text {
+                    text: modelData.label
+                    color: root.isActive(modelData) ? root.runAccent : Commons.Color.popups.text
+                    font.pixelSize: 12
+                    font.bold: root.isActive(modelData)
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignVCenter
+                  }
 
-                  Row {
-                    id: statusRow
-                    anchors.centerIn: parent
-                    spacing: 4
-                    Text {
-                      text: root.isActive(modelData) ? "● running" : "○ stopped"
-                      color: root.isActive(modelData) ? Commons.Color.accent : Commons.Color.muted
-                      font.pixelSize: 10
+                  // status pill (green when running, shows which runner)
+                  Rectangle {
+                    width: statusRow.implicitWidth + 12
+                    height: 18
+                    radius: 9
+                    color: root.isActive(modelData) ? root.runAccent : "transparent"
+                    opacity: root.isActive(modelData) ? 0.16 : 1
+                    border.color: root.isActive(modelData) ? root.runAccent : Commons.Color.muted
+                    border.width: 1
+                    Layout.alignment: Qt.AlignVCenter
+
+                    Row {
+                      id: statusRow
+                      anchors.centerIn: parent
+                      spacing: 3
+                      Text {
+                        text: root.isActive(modelData)
+                          ? "● " + root.activeRunnerName(modelData)
+                          : "○ stopped"
+                        color: root.isActive(modelData) ? root.runAccent : Commons.Color.muted
+                        font.pixelSize: 10
+                      }
                     }
+                  }
+
+                  Button {
+                    text: root.isActive(modelData) ? "stop" : "run"
+                    enabled: !modelData.broken
+                    tooltipText: modelData.broken
+                      ? "files incomplete — reinstall before running"
+                      : ""
+                    onClicked: root.isActive(modelData) ? root.stopModel(modelData) : root.runModel(modelData)
+                  }
+                  Button {
+                    text: "reload"
+                    visible: root.isActive(modelData)
+                    onClicked: root.reloadModel(modelData)
+                  }
+                  Button {
+                    text: "⚙"
+                    tooltipText: "settings"
+                    selected: root.expandedModel === modelData.id
+                    onClicked: root.openSettings(modelData)
                   }
                 }
 
-                Button {
-                  text: root.isActive(modelData) ? "stop" : "run"
-                  onClicked: root.isActive(modelData) ? root.stopModel(modelData) : root.runModel(modelData)
+                // Subtitle: quant + size (+ red incomplete marker when broken).
+                Text {
+                  text: modelData.quant + " · " + modelData.size_gib + " GiB" +
+                        (modelData.broken ? " · incomplete — reinstall to run" : "")
+                  color: modelData.broken ? root.brokenColor : Commons.Color.muted
+                  font.pixelSize: 10
+                  Layout.alignment: Qt.AlignLeft
                 }
-                Button {
-                  text: "reload"
-                  visible: root.isActive(modelData)
-                  onClicked: root.reloadModel(modelData)
-                }
-                Button {
-                  text: "⚙"
-                  tooltipText: "settings"
-                  selected: root.expandedModel === modelData.id
-                  onClicked: root.openSettings(modelData)
-                }
-              }
-
-              // Subtitle: quant + size, muted.
-              Text {
-                text: modelData.quant + " · " + modelData.size_gib + " GiB"
-                color: Commons.Color.muted
-                font.pixelSize: 10
-                Layout.alignment: Qt.AlignLeft
               }
             }
           }
         }
       }
 
-      // Settings editor (shown when a model's gear is clicked).
+      // Settings editor (shown when a model's gear is clicked). Per model+runner.
       ColumnLayout {
         Layout.fillWidth: true
         visible: root.expandedModel !== ""
@@ -473,58 +552,121 @@ Item {
         Rectangle { height: 1; Layout.fillWidth: true; color: Commons.Color.popups.border }
 
         Text {
-          text: "Settings — " + root.expandedModel + " (" + root.selectedRunner + ")"
+          text: "Settings — " + root.expandedModel + "  (" +
+                (root.selectedRunner === "gufo" ? "gufo" : "llama.cpp") + ")"
           color: Commons.Color.popups.text
           font.pixelSize: 12
           font.bold: true
         }
 
-        GridLayout {
-          columns: 2
-          columnSpacing: 8
-          rowSpacing: 6
-          Layout.fillWidth: true
-
-          Text { text: "context"; color: Commons.Color.muted; font.pixelSize: 11 }
-          TextField { text: root.dCtx; placeholderText: "0 = model default"; onAccepted: root.saveSettings()
-            Layout.fillWidth: true }
-
-          Text { text: "port"; color: Commons.Color.muted; font.pixelSize: 11 }
-          TextField { text: root.dPort; placeholderText: "port"; onAccepted: root.saveSettings()
-            Layout.fillWidth: true }
-
-          Text { text: "temperature"; color: Commons.Color.muted; font.pixelSize: 11 }
-          TextField { text: root.dTemp; placeholderText: "sampling temp"; onAccepted: root.saveSettings()
-            Layout.fillWidth: true }
-
-          Text { text: "top-k / top-p"; color: Commons.Color.muted; font.pixelSize: 11 }
-          RowLayout {
-            Layout.fillWidth: true
-            spacing: 6
-            TextField { text: root.dTopK; placeholderText: "k"; Layout.fillWidth: true }
-            TextField { text: root.dTopP; placeholderText: "p"; Layout.fillWidth: true }
-          }
-
-          // Runner-specific fields.
-          visible: true
-
-          Text { text: root.selectedRunner === "vulkan" ? "GPU layers (ngl)" : "speculative";
-                 color: Commons.Color.muted; font.pixelSize: 11
-                 visible: root.selectedRunner === "vulkan" || root.selectedRunner === "gufo" }
-          TextField { text: root.selectedRunner === "vulkan" ? root.dNgl : root.dSpec
-            placeholderText: root.selectedRunner === "vulkan" ? "99 = all" : "dflash2|mtp|off"
-            visible: root.selectedRunner === "vulkan" || root.selectedRunner === "gufo"
-            onAccepted: root.saveSettings()
-            Layout.fillWidth: true }
-
-          Text { text: "batch"; color: Commons.Color.muted; font.pixelSize: 11
-                 visible: root.selectedRunner === "vulkan" }
-          TextField { text: root.dBatch; placeholderText: "2048"; visible: root.selectedRunner === "vulkan"
+        // context
+        RowLayout {
+          Layout.fillWidth: true; spacing: 8
+          Text { text: "context"; color: Commons.Color.muted; font.pixelSize: 11
+                 Layout.preferredWidth: 88; Layout.alignment: Qt.AlignVCenter }
+          TextField { text: root.dCtx; placeholderText: "0 = model default"
             onAccepted: root.saveSettings(); Layout.fillWidth: true }
+        }
 
+        // port
+        RowLayout {
+          Layout.fillWidth: true; spacing: 8
+          Text { text: "port"; color: Commons.Color.muted; font.pixelSize: 11
+                 Layout.preferredWidth: 88; Layout.alignment: Qt.AlignVCenter }
+          TextField { text: root.dPort; placeholderText: "serve port"
+            onAccepted: root.saveSettings(); Layout.fillWidth: true }
+        }
+
+        // temperature
+        RowLayout {
+          Layout.fillWidth: true; spacing: 8
+          Text { text: "temperature"; color: Commons.Color.muted; font.pixelSize: 11
+                 Layout.preferredWidth: 88; Layout.alignment: Qt.AlignVCenter }
+          TextField { text: root.dTemp; placeholderText: "sampling temp"
+            onAccepted: root.saveSettings(); Layout.fillWidth: true }
+        }
+
+        // top-k / top-p
+        RowLayout {
+          Layout.fillWidth: true; spacing: 8
+          Text { text: "top-k / p"; color: Commons.Color.muted; font.pixelSize: 11
+                 Layout.preferredWidth: 88; Layout.alignment: Qt.AlignVCenter }
+          RowLayout {
+            Layout.fillWidth: true; spacing: 6
+            TextField { text: root.dTopK; placeholderText: "k"
+              onAccepted: root.saveSettings(); Layout.fillWidth: true }
+            TextField { text: root.dTopP; placeholderText: "p"
+              onAccepted: root.saveSettings(); Layout.fillWidth: true }
+          }
+        }
+
+        // ---- gufo-only: speculative drafter + vision ----
+        RowLayout {
+          Layout.fillWidth: true; spacing: 8
+          visible: root.selectedRunner === "gufo"
+          Text { text: "speculative"; color: Commons.Color.muted; font.pixelSize: 11
+                 Layout.preferredWidth: 88; Layout.alignment: Qt.AlignVCenter }
+          TextField { text: root.dSpec; placeholderText: "dflash2 | mtp | off"
+            onAccepted: root.saveSettings(); Layout.fillWidth: true }
+        }
+
+        RowLayout {
+          Layout.fillWidth: true; spacing: 8
+          visible: root.selectedRunner === "gufo"
+          Text { text: "drafter"; color: Commons.Color.muted; font.pixelSize: 11
+                 Layout.preferredWidth: 88; Layout.alignment: Qt.AlignVCenter }
+          TextField { text: root.dDflash; placeholderText: "DFlash2 drafter GGUF path"
+            onAccepted: root.saveSettings(); Layout.fillWidth: true }
+        }
+
+        RowLayout {
+          Layout.fillWidth: true; spacing: 8
+          visible: root.selectedRunner === "gufo"
+          Text { text: "mmproj"; color: Commons.Color.muted; font.pixelSize: 11
+                 Layout.preferredWidth: 88; Layout.alignment: Qt.AlignVCenter }
+          TextField { text: root.dMmproj; placeholderText: "vision mmproj GGUF path"
+            onAccepted: root.saveSettings(); Layout.fillWidth: true }
+        }
+
+        RowLayout {
+          Layout.fillWidth: true; spacing: 8
+          visible: root.selectedRunner === "gufo"
+          Text { text: "vision"; color: Commons.Color.muted; font.pixelSize: 11
+                 Layout.preferredWidth: 88; Layout.alignment: Qt.AlignVCenter }
+          Button {
+            text: root.dVision === "on" ? "on" : "off"
+            selected: root.dVision === "on"
+            tooltipText: "use the mmproj vision model (image input)"
+            onClicked: root.toggleVision()
+          }
+          Item { Layout.fillWidth: true }
+        }
+
+        // ---- vulkan-only: ngl / batch / threads ----
+        RowLayout {
+          Layout.fillWidth: true; spacing: 8
+          visible: root.selectedRunner === "vulkan"
+          Text { text: "GPU layers"; color: Commons.Color.muted; font.pixelSize: 11
+                 Layout.preferredWidth: 88; Layout.alignment: Qt.AlignVCenter }
+          TextField { text: root.dNgl; placeholderText: "ngl (99 = all)"
+            onAccepted: root.saveSettings(); Layout.fillWidth: true }
+        }
+
+        RowLayout {
+          Layout.fillWidth: true; spacing: 8
+          visible: root.selectedRunner === "vulkan"
+          Text { text: "batch"; color: Commons.Color.muted; font.pixelSize: 11
+                 Layout.preferredWidth: 88; Layout.alignment: Qt.AlignVCenter }
+          TextField { text: root.dBatch; placeholderText: "2048"
+            onAccepted: root.saveSettings(); Layout.fillWidth: true }
+        }
+
+        RowLayout {
+          Layout.fillWidth: true; spacing: 8
+          visible: root.selectedRunner === "vulkan"
           Text { text: "threads"; color: Commons.Color.muted; font.pixelSize: 11
-                 visible: root.selectedRunner === "vulkan" }
-          TextField { text: root.dThreads; placeholderText: "0 = auto"; visible: root.selectedRunner === "vulkan"
+                 Layout.preferredWidth: 88; Layout.alignment: Qt.AlignVCenter }
+          TextField { text: root.dThreads; placeholderText: "0 = auto"
             onAccepted: root.saveSettings(); Layout.fillWidth: true }
         }
 

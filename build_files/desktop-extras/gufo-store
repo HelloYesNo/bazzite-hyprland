@@ -1,34 +1,75 @@
 #!/usr/bin/env bash
-# gufo-store -- model store for local LLMs: gufo (ROCm) and llama.cpp (Vulkan).
+# gufo-store -- model store for local LLMs: gufo (ROCm) and Unsloth Studio's
+# llama.cpp (Vulkan).
 #
 # One entry point for the bar widget and the terminal:
-#   * catalog: every GGUF model in the registry, with per-runner units, live
-#     status, saved settings, and the last-used model.
+#   * catalog: every model on disk -- the ones gufo installed (from its
+#     installed.json, with their dflash2 drafter + mmproj vision components)
+#     plus every other GGUF found under the model dirs -- with per-runner
+#     units, live status and saved settings. Existing gufo/llama server units
+#     are parsed back out of their ExecStart, so a unit's flags become that
+#     model's defaults.
 #   * run/stop/reload: start a model under a chosen runner. Only one model
 #     runs at a time (shared RAM/GTT budget), so run() stops the others first.
+#     Serving a plain local GGUF needs no download or verification: any GGUF
+#     found on disk is listed and can be run as-is -- that is the "register a
+#     local model" path.
 #   * toggle-last: the widget's right-click -- start or unload the last-used
 #     model with its saved settings and runner.
-#   * set: per-model run settings (context, port, sampling, GPU layers, ...)
-#     persisted in config.json; systemd units are regenerated from them, so
-#     reload picks the new settings up for either runner.
+#   * set: per-model run settings (context, port, sampling, GPU layers,
+#     speculative mode, vision/mmproj, drafter path, ...) persisted in
+#     config.json; systemd units are regenerated from them, so reload picks
+#     the new settings up.
 #   * search/install: Hugging Face browsing, delegated to gufo-models.
+#   * studio: launch the Unsloth Studio desktop app.
 #
-# Settings live in ~/.config/gufo-store/config.json; the model registry (what
-# each model is, its extra flags, its unit names) in ~/.config/gufo-store/
-# registry.json. Both are user-level and survive rebase.
+# The registry (~/.config/gufo-store/registry.json) is a derived cache,
+# rebuilt whenever the installed model list, the server units or the model
+# dirs change. User choices live in ~/.config/gufo-store/config.json. Both
+# are user-level and survive rebase.
 set -euo pipefail
 
 STORE_DIR="${GUFO_STORE_DIR:-$HOME/.config/gufo-store}"
 CONFIG="$STORE_DIR/config.json"
 REGISTRY="$STORE_DIR/registry.json"
 MODELS_DIR="${GUFO_MODELS_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/gufo/models}"
+# Anchor model paths to their real on-disk location. The models dir is a
+# symlink onto the 1TB data drive on this host; registry, unit and config
+# paths must name the drive itself, not the link, so nothing ever silently
+# falls back to the small system disk. Also exported for gufo/gufo-models
+# child commands so downloads land on the drive too.
+if [ -d "$MODELS_DIR" ]; then
+    MODELS_DIR=$(readlink -f "$MODELS_DIR")
+fi
+export GUFO_MODELS_DIR="$MODELS_DIR"
+INSTALLED="$MODELS_DIR/installed.json"
+UNIT_DIR="$HOME/.config/systemd/user"
 GUFO_BIN="${GUFO_BIN:-/usr/bin/gufo}"
+# Extra roots scanned for plain GGUFs. The SPACE tree comes first so real
+# files anchor ahead of the symlink/cache layouts under MODELS_DIR.
+SCAN_ROOTS=("/run/media/system/SPACE/Models" "$MODELS_DIR")
+# Drop roots nested under an earlier one: MODELS_DIR resolves inside the
+# SPACE tree once symlinks are followed, and scanning both would duplicate.
+dedup_scan_roots() {
+    local out=() r p skip
+    for r in "${SCAN_ROOTS[@]}"; do
+        [ -n "$r" ] || continue
+        skip=0
+        for p in "${out[@]}"; do
+            case "$r" in "$p"/*) skip=1; break ;; esac
+        done
+        [ "$skip" = 0 ] && out+=("$r")
+    done
+    SCAN_ROOTS=("${out[@]}")
+}
+dedup_scan_roots
 
 usage() {
     cat <<'USAGE'
-gufo-store -- model store: run downloaded GGUF models with gufo or llama.cpp Vulkan
+gufo-store -- model store: run downloaded GGUF models with gufo or Unsloth Studio's llama.cpp
 
   gufo-store catalog [--json]            All models + runners + status + settings
+  gufo-store rescan                      Force a registry rebuild (after manual file changes)
   gufo-store run <id> [--runner R]       Start a model (R: gufo|vulkan); stops others
   gufo-store stop [id|all]               Stop one model, or every server
   gufo-store reload <id> [--runner R]    Restart a model's unit (applies new settings)
@@ -43,9 +84,13 @@ gufo-store -- model store: run downloaded GGUF models with gufo or llama.cpp Vul
       --batch N           llama.cpp: batch size
       --threads N         llama.cpp: CPU threads (0 = auto)
       --speculative MODE  gufo: dflash2|mtp|off (model defaults kept when unset)
+      --vision on|off     use the mmproj vision model (image input)
+      --dflash-model P    gufo: speculative drafter GGUF path
+      --mmproj P          vision (mmproj) GGUF path
   gufo-store settings <id> [--json]      Saved settings for one model
   gufo-store search <query>              Search Hugging Face (via gufo-models)
   gufo-store install <repo> [-f F] [-q Q] Download a repo into the model dir
+  gufo-store studio [--print]            Launch the Unsloth Studio desktop app
 USAGE
 }
 
@@ -54,54 +99,251 @@ need() {
 }
 
 slugify() {
-    echo "$1" | tr -c 'a-z0-9' '-' | sed 's/--*/-/g; s/^-//; s/-$//'
+    echo "$1" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9' '-' | sed 's/--*/-/g; s/^-//; s/-$//'
 }
 
 # ---------------------------------------------------------------- registry ---
-# The registry seeds itself on first use with the models already on disk.
-seed_registry() {
-    [ -f "$REGISTRY" ] && return 0
-    mkdir -p "$STORE_DIR"
-    local qwen4_dir="$MODELS_DIR/ISTA-DASLab-Qwen4-35B-A3B-GSQ-RCO-GGUF"
-    cat > "$REGISTRY" <<EOF
-{
-  "models": [
-    {
-      "id": "qwen4-iq3-xxs",
-      "label": "Qwen4-35B-A3B IQ3_XXS",
-      "dir": "$qwen4_dir",
-      "gguf": "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
-      "served_name": "Qwen4-35B-A3B",
-      "gufo_unit": "gufo-serve-qwen4.service",
-      "gufo_extra": ["--speculative", "dflash2",
-                     "--dflash-model", "$qwen4_dir/Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf",
-                     "--mmproj", "$qwen4_dir/mmproj-Qwen4-35B-A3B-BF16.gguf"],
-      "vulkan_extra": ["--mmproj", "$qwen4_dir/mmproj-Qwen4-35B-A3B-BF16.gguf"]
-    },
-    {
-      "id": "qwen4-iq2-s",
-      "label": "Qwen4-35B-A3B IQ2_S",
-      "dir": "$qwen4_dir",
-      "gguf": "Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf",
-      "served_name": "Qwen4-35B-A3B",
-      "gufo_unit": "gufo-serve-qwen4-iq2s.service",
-      "gufo_extra": ["--speculative", "dflash2",
-                     "--dflash-model", "$qwen4_dir/Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf",
-                     "--mmproj", "$qwen4_dir/mmproj-Qwen4-35B-A3B-BF16.gguf"],
-      "vulkan_extra": ["--mmproj", "$qwen4_dir/mmproj-Qwen4-35B-A3B-BF16.gguf"]
-    }
-  ]
+# Derived cache. Rebuilt when installed.json, the server units or the model
+# dirs change; otherwise reused (the bar polls every few seconds).
+registry_stamp() {
+    local s=""
+    [ -f "$INSTALLED" ] && s="$s$(stat -c %Y "$INSTALLED")"
+    local u
+    for u in "$UNIT_DIR"/gufo-serve-*.service "$UNIT_DIR"/llama-serve-*.service; do
+        [ -f "$u" ] && s="$s$(stat -c %Y "$u")"
+    done
+    local r c
+    for r in "${SCAN_ROOTS[@]}" "$MODELS_DIR"; do
+        [ -d "$r" ] || continue
+        s="$s$(stat -c %Y "$r")"
+        for c in "$r"/*; do
+            [ -e "$c" ] && s="$s$(stat -c %Y "$c" 2>/dev/null)"
+        done
+    done
+    echo "$s"
 }
-EOF
+
+# All GGUF parts of a split set, given one part's path.
+split_parts() {
+    local path="$1"
+    local dir base stem f
+    dir=$(dirname "$path"); base=$(basename "$path")
+    if [[ "$base" =~ ^(.*)-0000[0-9]+-of-[0-9]+\.gguf$ ]]; then
+        stem="${BASH_REMATCH[1]}"
+        for f in "$dir/$stem"-0000*-of-*.gguf; do
+            [ -e "$f" ] || continue
+            echo "$f"
+        done
+    else
+        echo "$path"
+    fi
+}
+
+quant_of() {
+    basename "$1" | grep -oiE '(IQ[0-9][A-Z_]*S|IQ[0-9]_[A-Z0-9]+|Q[0-9]_K_[A-Z0-9]+|Q[0-9]_[A-Z0-9]+|UD-[A-Z0-9_]+)' | head -1 || true
+}
+
+# A split set is incomplete when a part is missing, or when a part resolves
+# (through symlinks) to something that is not part of the same set -- e.g. a
+# hand-made symlink onto an unrelated blob. Content-addressed HF blobs (64
+# hex names) are accepted; any other target must carry the set's stem.
+set_complete() {
+    local path="$1" f target tb n expect stem
+    if [[ $(basename "$path") =~ -([0-9]+)-of-([0-9]+)\.gguf$ ]]; then
+        expect=$((10#${BASH_REMATCH[2]}))
+    else
+        expect=1
+    fi
+    stem=$(basename "$path")
+    if [[ "$stem" =~ ^(.*)-0000[0-9]+-of-[0-9]+\.gguf$ ]]; then stem="${BASH_REMATCH[1]}"; fi
+    n=0
+    for f in $(split_parts "$path"); do
+        [ -e "$f" ] || return 1
+        n=$((n + 1))
+        target=$(readlink -f "$f" 2>/dev/null) || return 1
+        tb=$(basename "$target")
+        case "$tb" in
+            *[!0-9a-f]*)   # not a blob hash: name must belong to this set
+                case "$tb" in "$stem"*) ;; *) return 1 ;; esac
+                ;;
+        esac
+    done
+    [ "$n" -ge "$expect" ]
+}
+
+family_of() {
+    local b q; b=$(basename "$1"); b="${b%.gguf}"
+    if [[ "$b" =~ ^(.*)-0000[0-9]+-of-[0-9]+$ ]]; then b="${BASH_REMATCH[1]}"; fi
+    q=$(quant_of "$b")
+    if [ -n "$q" ]; then b="${b%-$q}"; fi
+    echo "$b"
+}
+
+# Parse one server unit's ExecStart back into "mpath|spec|dflash|mmproj|port|ctx".
+unit_parse() {
+    local body
+    body=$(grep -v '^[[:space:]]*#' "$1" | tr -d '\\\n' | tr -s ' ')
+    local mp spec df mm pt cx
+    mp=$(grep -oE -- '-m [^ ]+' <<<"$body" | head -1 | cut -d' ' -f2 || true)
+    spec=$(grep -oE -- '--speculative [a-z0-9]+' <<<"$body" | head -1 | cut -d' ' -f2 || true)
+    df=$(grep -oE -- '--dflash-model [^ ]+' <<<"$body" | head -1 | cut -d' ' -f2 || true)
+    mm=$(grep -oE -- '--mmproj [^ ]+' <<<"$body" | head -1 | cut -d' ' -f2 || true)
+    pt=$(grep -oE -- '-p [0-9]+' <<<"$body" | head -1 | cut -d' ' -f2 || true)
+    cx=$(grep -oE -- '-c [0-9]+' <<<"$body" | head -1 | cut -d' ' -f2 || true)
+    echo "${mp:-}|${spec:-}|${df:-}|${mm:-}|${pt:-}|${cx:-}"
+}
+
+# Build the registry: installed.json models first (canonical paths), then a
+# link-up of existing server units, then a scan for anything else runnable.
+# Prints JSON on stdout.
+registry_build() {
+    local stamp; stamp=$(registry_stamp)
+    local out='{"schema":2,"stamp":"'"$stamp"'","models":['
+    local first=1
+
+    declare -A seen_inodes=() seen_fq=() seen_ids=()
+
+    remember_inode() {
+        local ip; ip=$(stat -Lc '%d:%i' "$1" 2>/dev/null) || return 0
+        if [ -n "${seen_inodes[$ip]:-}" ]; then return 1; fi
+        seen_inodes[$ip]=1
+        return 0
+    }
+    remember_fq() {   # $1 family, $2 quant -- one card per family+quant
+        local k="$1|$2"
+        if [ -n "${seen_fq[$k]:-}" ]; then return 1; fi
+        seen_fq[$k]=1
+        return 0
+    }
+
+    # --- 1. models gufo installed: canonical paths under MODELS_DIR, with
+    #        their dflash2 drafter + mmproj components from installed.json. ---
+    local m
+    if [ -f "$INSTALLED" ]; then
+        while IFS= read -r m; do
+            local id dir wentry dentry mentry wrepo gguf quant fam dfp mmp
+            id=$(jq -r '.id' <<<"$m")
+            dir="$MODELS_DIR/$id"
+            wentry=$(jq -r '.components[] | select(.role=="weights") | .files[0].path' <<<"$m")
+            dentry=$(jq -r '.components[] | select(.role=="dflash2") | .files[0].path // empty' <<<"$m")
+            mentry=$(jq -r '.components[] | select(.role=="mmproj") | .files[0].path // empty' <<<"$m")
+            wrepo=$(jq -r '.components[] | select(.role=="weights") | .repo // empty' <<<"$m")
+            gguf="$dir/$wentry"
+            if [ ! -e "$gguf" ]; then continue; fi
+            quant=$(quant_of "$gguf"); [ -n "$quant" ] || quant="?"
+            fam=$(family_of "$gguf")
+            dfp=""; mmp=""
+            if [ -n "$dentry" ] && [ -e "$dir/$dentry" ]; then dfp="$dir/$dentry"; fi
+            if [ -n "$mentry" ] && [ -e "$dir/$mentry" ]; then mmp="$dir/$mentry"; fi
+            remember_inode "$gguf" || continue
+            remember_fq "$fam" "$quant" || continue
+            local broken=true
+            set_complete "$gguf" && broken=false
+            seen_ids[$id]=1
+            if [ "$first" = 0 ]; then out="$out,"; fi
+            first=0
+            out="$out{\"id\":\"$id\",\"label\":\"$fam $quant\",\"quant\":\"$quant\",\"dir\":\"$dir\",\"gguf\":\"$gguf\",\"served_name\":\"$fam\",\"gufo_installed\":true,\"gufo_repo\":\"$wrepo\",\"gufo_unit\":\"\",\"gufo_spec\":\"\",\"gufo_dflash\":\"$dfp\",\"gufo_mmproj\":\"$mmp\",\"broken\":$broken}"
+        done < <(jq -c '.models[]' "$INSTALLED")
+    fi
+
+    # --- 3. scan the model dirs for other runnable GGUFs (no download:
+    #        anything found here can be served as-is). ---
+    local ggufq
+    while IFS= read -r ggufq; do
+        local gbase="${ggufq##*/}" gdir="${ggufq%/*}"
+        # Only part 00001 represents a split set.
+        if [[ "$gbase" =~ -([0-9]+)-of-[0-9]+\.gguf$ ]]; then
+            local n=$((10#${BASH_REMATCH[1]}))
+            if [ "$n" != 1 ]; then continue; fi
+        fi
+        remember_inode "$ggufq" || continue
+        local quant fam id
+        quant=$(quant_of "$ggufq"); [ -n "$quant" ] || quant="?"
+        fam=$(family_of "$ggufq")
+        id=$(slugify "$fam-$quant")
+        if [ -n "${seen_ids[$id]:-}" ]; then continue; fi
+        if ! remember_fq "$fam" "$quant"; then continue; fi
+        seen_ids[$id]=1
+        # sibling mmproj / dflash drafter in the same dir
+        local mmp="" dfp=""
+        mmp=$(find "$gdir" -maxdepth 1 -iname '*mmproj*.gguf' 2>/dev/null | head -1 || true)
+        dfp=$(find "$gdir" -maxdepth 1 \( -iname '*dflash*.gguf' -o -iname '*dspark*.gguf' \) 2>/dev/null | head -1 || true)
+        local broken=true
+        set_complete "$ggufq" && broken=false
+        if [ "$first" = 0 ]; then out="$out,"; fi
+        first=0
+        out="$out{\"id\":\"$id\",\"label\":\"$fam $quant\",\"quant\":\"$quant\",\"dir\":\"$gdir\",\"gguf\":\"$ggufq\",\"served_name\":\"$fam\",\"gufo_installed\":false,\"gufo_repo\":\"\",\"gufo_unit\":\"\",\"gufo_spec\":\"\",\"gufo_dflash\":\"$dfp\",\"gufo_mmproj\":\"$mmp\",\"broken\":$broken}"
+    done < <(
+        for r in "${SCAN_ROOTS[@]}"; do
+            [ -d "$r" ] || continue
+            find -L "$r" -maxdepth 4 -iname '*.gguf' 2>/dev/null \
+                | grep -viE 'mmproj|dflash|dspark|ngram|vocab|ggml-|/blobs/|/downloads/|/xet/|/hub/|/package/|/snapshots/|/models--[^/]+/' \
+                | sort
+        done
+    )
+
+    out="$out]}"
+
+    # --- 2. link existing server units: their flags become model defaults.
+    #        Runs after the array is closed so jq sees valid JSON. ---
+    local u uparsed
+    for u in "$UNIT_DIR"/gufo-serve-*.service "$UNIT_DIR"/llama-serve-*.service; do
+        if [ ! -f "$u" ]; then continue; fi
+        uparsed=$(unit_parse "$u")
+        local ubase uspec udflash ummproj uunit
+        ubase=$(basename "$(cut -d'|' -f1 <<<"$uparsed")")
+        if [ -z "$ubase" ]; then continue; fi
+        uunit=$(basename "$u")
+        uspec=$(cut -d'|' -f2 <<<"$uparsed")
+        udflash=$(cut -d'|' -f3 <<<"$uparsed")
+        ummproj=$(cut -d'|' -f4 <<<"$uparsed")
+        local df_abs="" mm_abs="" tmpout newout
+        if [ -n "$udflash" ]; then df_abs=$(realpath "$udflash" 2>/dev/null || echo "$udflash"); fi
+        if [ -n "$ummproj" ]; then mm_abs=$(realpath "$ummproj" 2>/dev/null || echo "$ummproj"); fi
+        tmpout=$(mktemp)
+        printf '%s' "$out" > "$tmpout"
+        if newout=$(jq -c --arg base "$ubase" --arg unit "$uunit" \
+              --arg spec "$uspec" --arg df "$df_abs" --arg mm "$mm_abs" '
+            .models |= map(
+              if (.gguf | endswith($base)) then
+                . + {gufo_unit: $unit}
+                  + (if $spec != "" then {gufo_spec: $spec} else {} end)
+                  + (if ($df != "") and ((.gufo_dflash // "") == "") then {gufo_dflash: $df} else {} end)
+                  + (if ($mm != "") and ((.gufo_mmproj // "") == "") then {gufo_mmproj: $mm} else {} end)
+              else . end)' "$tmpout"); then
+            out="$newout"
+        fi
+        rm -f "$tmpout"
+    done
+
+    if ! jq -e . <<<"$out" >/dev/null 2>&1; then
+        echo "gufo-store: registry build produced invalid JSON" >&2
+        return 1
+    fi
+    jq . <<<"$out"
+}
+
+sync_registry() {
+    mkdir -p "$STORE_DIR"
+    local stamp; stamp=$(registry_stamp)
+    if [ -f "$REGISTRY" ]; then
+        local old; old=$(jq -r '.stamp // ""' "$REGISTRY" 2>/dev/null || true)
+        if [ "$old" = "$stamp" ]; then return 0; fi
+    fi
+    registry_build > "$REGISTRY.tmp" && mv "$REGISTRY.tmp" "$REGISTRY"
 }
 
 registry_models() {
     jq -c '.models[]' "$REGISTRY"
 }
 
-# Config helpers: config.json { defaults: {gufo:{},vulkan:{}}, models: {id:{gufo:{},vulkan:{}}}, last: {id, runner} }
+# Config helpers: config.json { defaults: {gufo:{},vulkan:{}},
+#   models: {gufo:{id:{}},vulkan:{id:{}}}, last: {id, runner} }
 config_init() {
-    [ -f "$CONFIG" ] && return 0
+    if [ -f "$CONFIG" ]; then
+        migrate_config_ids
+        return 0
+    fi
     mkdir -p "$STORE_DIR"
     cat > "$CONFIG" <<'EOF'
 {
@@ -109,13 +351,52 @@ config_init() {
     "gufo":   { "port": 8766, "ctx": 0 },
     "vulkan": { "port": 8767, "ctx": 8192, "ngl": 99, "batch": 2048, "threads": 0 }
   },
-  "models": {
-    "qwen4-iq3-xxs": { "gufo": { "ctx": 128000 } },
-    "qwen4-iq2-s":   { "gufo": { "ctx": 128000 } }
-  },
+  "models": {},
   "last": null
 }
 EOF
+}
+
+# Rename per-model config keys left over from the older registry id scheme,
+# and reshape the legacy flat {modelId: {runner: settings}} layout into the
+# current {runner: {modelId: settings}} one. Idempotent; skips the write when
+# nothing changes.
+migrate_config_ids() {
+    command -v jq >/dev/null 2>&1 || return 0
+    [ -f "$REGISTRY" ] || return 0
+    local ids; ids=$(jq -c '[.models[].id]' "$REGISTRY") || return 0
+    if jq --argjson ids "$ids" '
+        def suffix($k): ($k | split("-") | .[-2:]) | join("-");
+        def renemap($k): ($ids | map(select(endswith("-" + suffix($k)))) | .[0]) // $k;
+        if (.models | type) == "object" then
+            if (.models | has("gufo") or has("vulkan")) then
+                # runner-keyed shape: rename the inner model ids
+                .models |= with_entries(
+                    if (.key == "gufo" or .key == "vulkan") and (.value | type) == "object"
+                    then { key: .key, value: (.value | with_entries({ key: renemap(.key), value: .value })) }
+                    else . end)
+            else
+                # legacy flat shape {modelId: {runner: settings}}
+                .models = ([ .models | to_entries[] as $e
+                             | select(($e.value | type) == "object")
+                             | ($e.value | to_entries[])
+                             | { runner: .key, id: renemap($e.key), settings: .value } ]
+                           | reduce .[] as $x ({};
+                             .[$x.runner] = ((.[$x.runner] // {}) + { ($x.id): $x.settings })))
+            end
+        else . end
+        | if (.last | type) == "object" and (.last.id? != null) then
+            .last = { id: renemap(.last.id), runner: (.last.runner // "gufo") }
+          else . end
+    ' "$CONFIG" > "$CONFIG.tmp" 2>/dev/null; then
+        if ! cmp -s "$CONFIG.tmp" "$CONFIG"; then
+            mv "$CONFIG.tmp" "$CONFIG"
+        else
+            rm -f "$CONFIG.tmp"
+        fi
+    else
+        rm -f "$CONFIG.tmp"
+    fi
 }
 
 # merged settings for one model+runner: defaults <- model overrides
@@ -125,6 +406,30 @@ model_settings() {
         (.defaults[$r] // {}) as $d
         | ((.models[$r][$id]) // (.models[$id][$r]) // {}) as $m
         | $d * $m' "$CONFIG"
+}
+
+# Effective per-runner settings: registry-derived defaults <- saved overrides.
+# Exposes speculative mode, vision (mmproj) and the drafter/mmproj paths.
+effective_settings() {
+    local id="$1" runner="$2"
+    local m spec dflash mmproj
+    m=$(registry_models | jq -c --arg id "$id" 'select(.id == $id)')
+    [ -n "$m" ] || { echo '{}'; return 0; }
+    spec=$(jq -r '.gufo_spec // ""' <<<"$m")
+    dflash=$(jq -r '.gufo_dflash // ""' <<<"$m")
+    mmproj=$(jq -r '.gufo_mmproj // ""' <<<"$m")
+    local saved; saved=$(model_settings "$id" "$runner")
+    jq -n --argjson saved "$saved" --arg rspec "$spec" --arg rdf "$dflash" --arg rmm "$mmproj" --arg runner "$runner" '
+        ($saved.speculative // (if $runner == "gufo" then (if $rspec != "" then $rspec elif $rdf != "" then "dflash2" else "" end) else "" end)) as $spec
+        | ($saved.dflash_model // (if $rdf != "" then $rdf else null end)) as $df
+        | ($saved.mmproj // (if $rmm != "" then $rmm else null end)) as $mm
+        | ($saved.vision // (if $mm != null then true else false end)) as $vision
+        | $saved + {
+            speculative: (if $spec == "" then null else $spec end),
+            dflash_model: $df,
+            mmproj: $mm,
+            vision: $vision
+          }'
 }
 
 # ------------------------------------------------------------------ runners ---
@@ -147,21 +452,22 @@ llama_server_bin() {
 
 runner_available() {
     case "$1" in
-        gufo)   [ -x "$GUFO_BIN" ] || command -v gufo >/dev/null 2>&1 ;;
+        gufo)   if [ -x "$GUFO_BIN" ]; then return 0; fi; command -v gufo >/dev/null 2>&1 ;;
         vulkan) llama_server_bin >/dev/null 2>&1 ;;
         *) return 1 ;;
     esac
 }
 
 # ------------------------------------------------------------------- units ---
-unit_path() { echo "$HOME/.config/systemd/user/$1"; }
+unit_path() { echo "$UNIT_DIR/$1"; }
 
 unit_active() { systemctl --user is-active --quiet "$1" 2>/dev/null && echo active || echo inactive; }
 
 unit_name_for() {
     local id="$1" runner="$2"
     if [ "$runner" = gufo ]; then
-        registry_models | jq -r --arg id "$id" 'select(.id == $id) | .gufo_unit // ("gufo-serve-" + (.id | gsub("[^a-z0-9]"; "-")) + ".service")'
+        registry_models | jq -r --arg id "$id" \
+            'select(.id == $id) | (.gufo_unit // "") | if . != "" then . else ("gufo-serve-" + ($id | gsub("[^a-z0-9]"; "-")) + ".service") end'
     else
         echo "llama-serve-$(slugify "$id").service"
     fi
@@ -171,83 +477,91 @@ unit_name_for() {
 # Prints the unit name on success.
 render_unit() {
     local id="$1" runner="$2"
-    local model gguf dir served_name unit settings bin host port ctx extra_line
+    local model gguf served_name unit settings bin
     model=$(registry_models | jq -c --arg id "$id" 'select(.id == $id)')
     [ -n "$model" ] || { echo "unknown model: $id" >&2; return 1; }
-    dir=$(jq -r '.dir' <<<"$model")
-    gguf="$dir/$(jq -r '.gguf' <<<"$model")"
+    gguf=$(jq -r '.gguf' <<<"$model")
     served_name=$(jq -r '.served_name' <<<"$model")
-    settings=$(model_settings "$id" "$runner")
+    settings=$(effective_settings "$id" "$runner")
+    local host port ctx spec dflash mmproj vision
     host=$(jq -r '.host // ""' <<<"$settings")
     port=$(jq -r '.port' <<<"$settings")
     ctx=$(jq -r '.ctx' <<<"$settings")
+    spec=$(jq -r '.speculative // ""' <<<"$settings")
+    dflash=$(jq -r '.dflash_model // ""' <<<"$settings")
+    mmproj=$(jq -r '.mmproj // ""' <<<"$settings")
+    vision=$(jq -r '.vision // false' <<<"$settings")
     unit=$(unit_name_for "$id" "$runner")
 
+    local exec_body desc
     if [ "$runner" = gufo ]; then
-        # Registry-supplied extra flags (dflash2 drafter, mmproj, ...).
-        extra_line=$(jq -r '(.gufo_extra // []) | join(" ")' <<<"$model")
-        [ -n "$extra_line" ] && extra_line=" \\\n  $extra_line"
-        local hostflag=""
-        [ -n "$host" ] && hostflag=" -i $host"
-        cat > "$(unit_path "$unit")" <<EOF
-[Unit]
-Description=gufo LLM server: $id (port $port)
-Documentation=https://github.com/gufo-org/gufo
-
-[Service]
-Type=simple
-ExecStart=$GUFO_BIN serve llm \\
-  -m $gguf \\
-  --served-model-name $served_name \\
-  -p $port$hostflag$extra_line$(
-    [ "$ctx" != "0" ] && [ -n "$ctx" ] && printf ' \\\n  -c %s' "$ctx")$(
-    jq -r 'if .temp != null then " \\\n  -t " + (.temp|tostring) else "" end' <<<"$settings")$(
-    jq -r 'if .top_k != null then " \\\n  --top-k " + (.top_k|tostring) else "" end' <<<"$settings")$(
-    jq -r 'if .top_p != null then " \\\n  --top-p " + (.top_p|tostring) else "" end' <<<"$settings")$(
-    jq -r 'if .speculative != null then " \\\n  --speculative " + .speculative else "" end' <<<"$settings")
-Restart=on-failure
-RestartSec=5
-
-[Install]
-WantedBy=default.target
-EOF
+        local flags=(-m "$gguf" --served-model-name "$served_name" -p "$port")
+        if [ -n "$host" ]; then flags+=(-i "$host"); fi
+        if [ -n "$ctx" ] && [ "$ctx" != 0 ]; then flags+=(-c "$ctx"); fi
+        local temp topk topp
+        temp=$(jq -r '.temp // empty' <<<"$settings")
+        topk=$(jq -r '.top_k // empty' <<<"$settings")
+        topp=$(jq -r '.top_p // empty' <<<"$settings")
+        if [ -n "$temp" ]; then flags+=(-t "$temp"); fi
+        if [ -n "$topk" ]; then flags+=(--top-k "$topk"); fi
+        if [ -n "$topp" ]; then flags+=(--top-p "$topp"); fi
+        if [ -n "$spec" ] && [ "$spec" != off ]; then
+            flags+=(--speculative "$spec")
+            if [ "$spec" = dflash2 ] && [ -n "$dflash" ] && [ -e "$dflash" ]; then
+                flags+=(--dflash-model "$dflash")
+            fi
+        fi
+        if [ "$vision" = true ] && [ -n "$mmproj" ] && [ -e "$mmproj" ]; then
+            flags+=(--mmproj "$mmproj")
+        fi
+        exec_body="$GUFO_BIN serve llm"
+        desc="gufo LLM server: $id (port $port)"
     else
-        bin=$(llama_server_bin) || { echo "llama-server not installed (build with GGML_VULKAN=ON)" >&2; return 1; }
+        bin=$(llama_server_bin) || { echo "llama-server not installed (Unsloth build missing)" >&2; return 1; }
         local ngl batch threads
         ngl=$(jq -r '.ngl // 99' <<<"$settings")
         batch=$(jq -r '.batch // 2048' <<<"$settings")
         threads=$(jq -r '.threads // 0' <<<"$settings")
-        extra_line=$(jq -r '(.vulkan_extra // []) | join(" ")' <<<"$model")
-        [ -n "$extra_line" ] && extra_line=" \\\n  $extra_line"
-        cat > "$(unit_path "$unit")" <<EOF
+        local flags=(-m "$gguf" --alias "$served_name" --host "${host:-127.0.0.1}" --port "$port" -c "$ctx" -ngl "$ngl" -b "$batch")
+        if [ -n "$threads" ] && [ "$threads" != 0 ]; then flags+=(-t "$threads"); fi
+        local temp topk topp
+        temp=$(jq -r '.temp // empty' <<<"$settings")
+        topk=$(jq -r '.top_k // empty' <<<"$settings")
+        topp=$(jq -r '.top_p // empty' <<<"$settings")
+        if [ -n "$temp" ]; then flags+=(--temp "$temp"); fi
+        if [ -n "$topk" ]; then flags+=(--top-k "$topk"); fi
+        if [ -n "$topp" ]; then flags+=(--top-p "$topp"); fi
+        if [ "$vision" = true ] && [ -n "$mmproj" ] && [ -e "$mmproj" ]; then
+            flags+=(--mmproj "$mmproj")
+        fi
+        exec_body="$bin"
+        desc="llama.cpp (Vulkan, Unsloth Studio) server: $id (port $port)"
+    fi
+    local f
+    for f in "${flags[@]}"; do
+        exec_body="$exec_body \\"$'\n'"  $f"
+    done
+
+    cat > "$(unit_path "$unit")" <<EOF
 [Unit]
-Description=llama.cpp (Vulkan) server: $id (port $port)
+Description=$desc
 
 [Service]
 Type=simple
-ExecStart=$bin \\
-  -m $gguf \\
-  --alias $served_name \\
-  --host ${host:-127.0.0.1} --port $port \\
-  -c $ctx -ngl $ngl -b $batch$(
-    [ "$threads" != "0" ] && [ -n "$threads" ] && printf ' -t %s' "$threads")$(
-    jq -r 'if .temp != null then " --temp " + (.temp|tostring) else "" end' <<<"$settings")$(
-    jq -r 'if .top_k != null then " --top-k " + (.top_k|tostring) else "" end' <<<"$settings")$(
-    jq -r 'if .top_p != null then " --top-p " + (.top_p|tostring) else "" end' <<<"$settings")$extra_line
+ExecStart=$exec_body
 Restart=on-failure
 RestartSec=5
 
 [Install]
 WantedBy=default.target
 EOF
-    fi
     echo "$unit"
 }
 
 all_server_units() {
     # Every generated server unit, running or not.
-    { compgen -G "$HOME/.config/systemd/user/gufo-serve-*.service" || true
-      compgen -G "$HOME/.config/systemd/user/llama-serve-*.service" || true; } \
+    { compgen -G "$UNIT_DIR/gufo-serve-*.service" || true
+      compgen -G "$UNIT_DIR/llama-serve-*.service" || true; } \
         | xargs -r -n1 basename | sort -u
 }
 
@@ -260,11 +574,9 @@ record_last() {
 # ----------------------------------------------------------------- catalog ---
 model_size_gib() {
     # Sum every split part of the model (symlinks resolved).
-    local dir="$1" gguf="$2" total=0 base
-    base=$(basename "$gguf")
+    local dir="$1" gguf="$2" total=0
     local f
-    for f in "$dir"/${base%-00001-of-*}-*; do
-        [ -e "$f" ] || continue
+    for f in $(split_parts "$gguf"); do
         local s; s=$(stat -Lc %s "$f" 2>/dev/null || echo 0)
         total=$((total + s))
     done
@@ -272,38 +584,47 @@ model_size_gib() {
 }
 
 catalog_json() {
-    seed_registry
+    sync_registry
     config_init
-    local vulkan_bin="" ; vulkan_bin=$(llama_server_bin 2>/dev/null || true)
-    local gufo_ok=false; runner_available gufo && gufo_ok=true
-    local json='{"runners":{"gufo":{"available":'$gufo_ok'},"vulkan":{"available":'"$( [ -n "$vulkan_bin" ] && echo true || echo false )"'}}'
-    json="$json,\"vulkan_bin\":\"$vulkan_bin\""
+    local vulkan_bin=""
+    vulkan_bin=$(llama_server_bin 2>/dev/null || true)
+    local gufo_ok=false
+    if runner_available gufo; then gufo_ok=true; fi
+    local json='{"runners":{"gufo":{"available":'$gufo_ok'},"vulkan":{"available":'
+    if [ -n "$vulkan_bin" ]; then json="$json""true"; else json="$json""false"; fi
+    json="$json}},\"vulkan_bin\":\"$vulkan_bin\",\"last\":"
     local last; last=$(jq -c '.last // null' "$CONFIG")
-    json="$json,\"last\":$last,\"models\":["
+    json="$json$last,\"models\":["
     local first=1 m
     while IFS= read -r m; do
         local id dir gguf label quant unit_g unit_v act_g act_v
         id=$(jq -r '.id' <<<"$m")
         dir=$(jq -r '.dir' <<<"$m")
-        gguf="$dir/$(jq -r '.gguf' <<<"$m")"
+        gguf=$(jq -r '.gguf' <<<"$m")
         label=$(jq -r '.label' <<<"$m")
-        quant=$(basename "$gguf" | grep -oiE '(IQ[0-9][A-Z_]*S|IQ[0-9]_[A-Z]+|Q[0-9]_K_[A-Z]+|Q[0-9]_[A-Z]+|UD-[A-Z0-9_]+)' | head -1)
-        [ -n "$quant" ] || quant="?"
+        quant=$(jq -r '.quant' <<<"$m")
         unit_g=$(unit_name_for "$id" gufo)
         unit_v=$(unit_name_for "$id" vulkan)
         act_g=$(unit_active "$unit_g")
         act_v=$(unit_active "$unit_v")
         local size; size=$(model_size_gib "$dir" "$gguf")
-        local installed=false; [ -e "$gguf" ] && installed=true
+        local installed=false
+        if [ -e "$gguf" ]; then installed=true; fi
+        local gin; gin=$(jq -r '.gufo_installed' <<<"$m")
+        local brk; brk=$(jq -r '.broken // false' <<<"$m")
         local s_g s_v
-        s_g=$(model_settings "$id" gufo)
-        s_v=$(model_settings "$id" vulkan)
-        [ "$first" = 1 ] || json="$json,"
+        s_g=$(effective_settings "$id" gufo)
+        s_v=$(effective_settings "$id" vulkan)
+        if [ "$first" = 0 ]; then json="$json,"; fi
         first=0
-        json="$json{\"id\":\"$id\",\"label\":\"$label\",\"quant\":\"$quant\",\"size_gib\":$size,\"installed\":$installed,\"gguf\":\"$gguf\",\"runners\":{\"gufo\":{\"unit\":\"$unit_g\",\"active\":$([ "$act_g" = active ] && echo true || echo false),\"settings\":$s_g},\"vulkan\":{\"unit\":\"$unit_v\",\"active\":$([ "$act_v" = active ] && echo true || echo false),\"settings\":$s_v}}}"
+        json="$json{\"id\":\"$id\",\"label\":\"$label\",\"quant\":\"$quant\",\"size_gib\":$size,\"installed\":$installed,\"gufo_installed\":$gin,\"broken\":$brk,\"gguf\":\"$gguf\",\"runners\":{\"gufo\":{\"unit\":\"$unit_g\",\"active\":$([ "$act_g" = active ] && echo true || echo false),\"settings\":$s_g},\"vulkan\":{\"unit\":\"$unit_v\",\"active\":$([ "$act_v" = active ] && echo true || echo false),\"settings\":$s_v}}}"
     done < <(registry_models)
     json="$json]}"
-    jq . <<<"$json" 2>/dev/null || echo "$json"
+    if ! jq -e . <<<"$json" >/dev/null 2>&1; then
+        echo "gufo-store: catalog produced invalid JSON" >&2
+        return 1
+    fi
+    jq . <<<"$json"
 }
 
 # ------------------------------------------------------------------ actions ---
@@ -317,25 +638,40 @@ cmd_run() {
         esac
     done
     [ -n "$id" ] || { echo "usage: gufo-store run <id> [--runner gufo|vulkan]" >&2; exit 1; }
-    seed_registry; config_init
+    sync_registry; config_init
     runner_available "$runner" || { echo "runner '$runner' is not available on this host" >&2; exit 1; }
     registry_models | jq -e --arg id "$id" 'select(.id == $id) | .id' >/dev/null \
         || { echo "unknown model: $id (see gufo-store catalog)" >&2; exit 1; }
+    local broken
+    broken=$(registry_models | jq -r --arg id "$id" 'select(.id == $id) | (.broken // false)')
+    if [ "$broken" = true ]; then
+        echo "$id has incomplete files (a split part is missing or mislinked)." >&2
+        echo "Download it first:  gufo-store install <OWNER>/<REPO>   or   gufo model install $id" >&2
+        exit 1
+    fi
     if [ -n "$port" ]; then
         jq --arg id "$id" --arg r "$runner" --argjson p "$port" \
             '.models[$r] = (.models[$r] // {}) | .models[$r][$id] = ((.models[$r][$id] // {}) + {port: $p})' \
             "$CONFIG" > "$CONFIG.tmp" && mv "$CONFIG.tmp" "$CONFIG"
     fi
 
-    local unit; unit=$(render_unit "$id" "$runner") || exit 1
+    local unit; unit=$(unit_name_for "$id" "$runner")
+    if systemctl --user is-active --quiet "$unit"; then
+        echo "$id is already running via $runner ($unit)"
+        record_last "$id" "$runner"
+        return 0
+    fi
+
+    unit=$(render_unit "$id" "$runner") || exit 1
     systemctl --user daemon-reload
 
     # One model at a time: shared RAM/GTT budget, and both runners want the
     # whole device. Stop every other server unit before starting this one.
     local u
     for u in $(all_server_units); do
-        [ "$u" = "$unit" ] && continue
-        systemctl --user is-active --quiet "$u" && systemctl --user stop "$u" || true
+        if [ "$u" != "$unit" ]; then
+            systemctl --user is-active --quiet "$u" && systemctl --user stop "$u" || true
+        fi
     done
 
     systemctl --user start "$unit"
@@ -345,14 +681,14 @@ cmd_run() {
 
 cmd_stop() {
     local target="${1:-all}"
-    seed_registry
+    sync_registry
+    local model unit
     if [ "$target" = all ]; then
         local u
         for u in $(all_server_units); do systemctl --user stop "$u" 2>/dev/null || true; done
         echo "stopped all model servers"
         return 0
     fi
-    local model unit
     model=$(registry_models | jq -c --arg id "$target" 'select(.id == $id)')
     [ -n "$model" ] || { echo "unknown model: $target" >&2; exit 1; }
     unit=$(unit_name_for "$target" gufo)
@@ -371,6 +707,7 @@ cmd_reload() {
         esac
     done
     [ -n "$id" ] || { echo "usage: gufo-store reload <id> [--runner gufo|vulkan]" >&2; exit 1; }
+    sync_registry; config_init
     local unit; unit=$(render_unit "$id" "$runner") || exit 1
     systemctl --user daemon-reload
     systemctl --user restart "$unit"
@@ -379,7 +716,7 @@ cmd_reload() {
 }
 
 cmd_toggle_last() {
-    seed_registry; config_init
+    sync_registry; config_init
     local id runner unit
     id=$(jq -r '.last.id // empty' "$CONFIG")
     runner=$(jq -r '.last.runner // "gufo"' "$CONFIG")
@@ -395,7 +732,7 @@ cmd_toggle_last() {
 
 cmd_set() {
     local id="" runner="gufo"
-    local ctx="" port="" temp="" topk="" topp="" ngl="" batch="" threads="" spec=""
+    local ctx="" port="" temp="" topk="" topp="" ngl="" batch="" threads="" spec="" vision="" dflash="" mmproj=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --runner) runner="$2"; shift 2 ;;
@@ -408,11 +745,14 @@ cmd_set() {
             --batch) batch="$2"; shift 2 ;;
             --threads) threads="$2"; shift 2 ;;
             --speculative) spec="$2"; shift 2 ;;
+            --vision) vision="$2"; shift 2 ;;
+            --dflash-model) dflash="$2"; shift 2 ;;
+            --mmproj) mmproj="$2"; shift 2 ;;
             *) id="$1"; shift ;;
         esac
     done
     [ -n "$id" ] || { echo "usage: gufo-store set <id> [--runner R] [--ctx N] ..." >&2; exit 1; }
-    seed_registry; config_init
+    sync_registry; config_init
 
     local jqargs=(--arg id "$id" --arg r "$runner")
     local filter='.models[$r] = (.models[$r] // {}) | .models[$r][$id] = ((.models[$r][$id] // {}) + '
@@ -425,13 +765,26 @@ cmd_set() {
     [ -n "$ngl" ]      && additions+=("ngl: ($ngl | tonumber)")
     [ -n "$batch" ]    && additions+=("batch: ($batch | tonumber)")
     [ -n "$threads" ]  && additions+=("threads: ($threads | tonumber)")
-    if [ -n "$spec" ]; then jqargs+=(--arg spec "$spec"); additions+=("speculative: \$spec"); fi
+    [ -n "$spec" ]     && additions+=("speculative: \$spec")
+    [ -n "$dflash" ]   && additions+=("dflash_model: \$dflash")
+    [ -n "$mmproj" ]   && additions+=("mmproj: \$mmproj")
+    if [ -n "$vision" ]; then
+        case "$vision" in
+            on|true|1)   additions+=("vision: true") ;;
+            off|false|0) additions+=("vision: false") ;;
+            *) echo "vision must be on|off" >&2; exit 1 ;;
+        esac
+        jqargs+=(--arg vision "$vision")
+    fi
+    [ -n "$spec" ]   && jqargs+=(--arg spec "$spec")
+    [ -n "$dflash" ] && jqargs+=(--arg dflash "$dflash")
+    [ -n "$mmproj" ] && jqargs+=(--arg mmproj "$mmproj")
     if [ "${#additions[@]}" -eq 0 ]; then
         echo "nothing to set (pass --ctx/--port/--temp/... )" >&2; exit 1
     fi
     local joiner; joiner=$(IFS=,; echo "${additions[*]}")
     filter="$filter{$joiner})"
-    jq "${jqargs[@]}" "$filter" "$CONFIG" > "$CONFIG.tmp" && mv "$CONFIG.tmp" "$CONFIG"
+    jq "${jqargs[@]}}" "$filter" "$CONFIG" > "$CONFIG.tmp" && mv "$CONFIG.tmp" "$CONFIG"
 
     # Regenerate the unit so the next start/reload uses the new settings.
     local unit; unit=$(render_unit "$id" "$runner") || exit 1
@@ -441,18 +794,27 @@ cmd_set() {
 }
 
 cmd_settings() {
-    local id="${1:?usage: gufo-store settings <id>}"
-    seed_registry; config_init
-    jq --arg id "$id" '{
+    local id="" as_json=false a
+    for a in "$@"; do
+        case "$a" in
+            --json) as_json=true ;;
+            *) id="$a" ;;
+        esac
+    done
+    [ -n "$id" ] || { echo "usage: gufo-store settings <id> [--json]" >&2; exit 1; }
+    sync_registry; config_init
+    local out
+    out=$(jq --arg id "$id" '{
         gufo: ((.defaults.gufo // {}) * ((.models.gufo[$id] // .models[$id].gufo) // {})),
         vulkan: ((.defaults.vulkan // {}) * ((.models.vulkan[$id] // .models[$id].vulkan) // {}))
-    }' "$CONFIG"
+    }' "$CONFIG")
+    if $as_json; then jq -c . <<<"$out"; else echo "$out" | jq .; fi
 }
 
 # HF search for GGUF repos. --json emits structured rows for the bar widget;
 # the default mirrors gufo-models' human-readable output.
 cmd_search() {
-    local as_json=false q=""
+    local as_json=false q="" a
     for a in "$@"; do
         case "$a" in
             --json) as_json=true ;;
@@ -464,7 +826,8 @@ cmd_search() {
     local qenc=""
     [ -n "$q" ] && qenc=$(jq -rn --arg q "$q" '$q | @uri')
     local resp
-    resp=$(curl -fsS --max-time 20 "$api?filter=gguf&sort=downloads&limit=20${qenc:+&search=$qenc}")
+    resp=$(curl -fsS --max-time 20 "$api?filter=gguf&sort=downloads&limit=20${qenc:+&search=$qenc}") \
+        || { echo "search failed (network?)" >&2; exit 1; }
     if $as_json; then
         jq -c '[.[] | {id, downloads, likes}]' <<<"$resp"
     else
@@ -472,16 +835,46 @@ cmd_search() {
     fi
 }
 
+# Launch the Unsloth Studio desktop app (the brew-cask AppImage in
+# ~/Applications, falling back to the desktop entry / the Studio launcher).
+cmd_studio() {
+    local print_only=false
+    [ "${1:-}" = "--print" ] && print_only=true
+    local app="$HOME/Applications/Unsloth.AppImage"
+    local how=""
+    if [ -x "$app" ]; then
+        how="$app"
+    elif command -v gtk-launch >/dev/null 2>&1; then
+        how="gtk-launch unsloth"
+    elif [ -x "$HOME/.local/share/unsloth/launch-studio.sh" ]; then
+        how="$HOME/.local/share/unsloth/launch-studio.sh"
+    else
+        echo "no Unsloth Studio install found" >&2; exit 1
+    fi
+    if $print_only; then
+        echo "$how"
+        return 0
+    fi
+    if [ "$how" = "gtk-launch unsloth" ]; then
+        setsid gtk-launch unsloth >/dev/null 2>&1 &
+    else
+        setsid "$how" >/dev/null 2>&1 &
+    fi
+    echo "launching Unsloth Studio"
+}
+
 case "${1:-}" in
     catalog)      shift; catalog_json ;;
+    rescan)       rm -f "$REGISTRY"; sync_registry; echo "registry rebuilt" ;;
     run)          shift; cmd_run "$@" ;;
     stop)         shift; cmd_stop "$@" ;;
     reload)       shift; cmd_reload "$@" ;;
     toggle-last)  cmd_toggle_last ;;
     set)          shift; cmd_set "$@" ;;
-    settings)     shift; cmd_settings "$@" ;;
-    search)       shift; cmd_search "$@" ;;
+    settings)     shift; cmd_settings "$@ " ;;
+    search)       shift; cmd_search "$@ " ;;
     install)      shift; exec gufo-models install "$@" ;;
+    studio)       shift; cmd_studio "$@" ;;
     "" | -h | --help | help) usage ;;
     *) usage; exit 1 ;;
 esac

@@ -108,7 +108,23 @@ o.rebind("SUPER + SHIFT + F", "File manager", "nautilus")
 o.rebind("SUPER + ALT + SHIFT + F", "File manager (current folder)", "nautilus")
 EOF
 
-### 6. Existing accounts
+### 6. Bar edge-to-edge (right margin)
+## Omarchy keeps an ~18px gap between the rightmost bar widget and the screen
+## edge: RightModules anchors to parent.right with anchors.rightMargin:
+## Style.space(8) in the read-only Bar.qml. Tighten it so the right edge reads
+## edge-to-edge. Build-time only (the installed Bar.qml is read-only at runtime)
+## and guarded: the target line is unique, so an upstream change is reported
+## rather than silently mis-patched. omarchy-install.sh re-installs the shell on
+## every build before this runs, so the patch is reapplied each time.
+BAR_QML=/usr/share/omarchy/shell/plugins/bar/Bar.qml
+if [[ -f $BAR_QML ]] && grep -qF 'anchors.rightMargin: Style.space(8)' "$BAR_QML"; then
+    sed -i 's/anchors\.rightMargin: Style\.space(8)/anchors.rightMargin: Style.space(2)/' "$BAR_QML"
+    echo "bar right margin -> Style.space(2) (edge-to-edge)"
+else
+    echo "note: Bar.qml right-margin line not found; bar keeps the upstream margin" >&2
+fi
+
+### 7. Existing accounts
 ## /etc/skel only covers accounts created later. An existing account gets the
 ## same stack by copying once:
 ##   mkdir -p ~/.config/omarchy/bar/modules
