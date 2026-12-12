@@ -49,7 +49,11 @@ SRC=$WORK
 [[ -d $SRC/default ]] || { echo "omarchy source not found in $SRC"; exit 1; }
 
 mkdir -p "$OMARCHY_PATH"
-cp -a "$SRC/default" "$SRC/config" "$SRC/bin" "$SRC/themes" "$SRC/docs" "$SRC/shell" "$SRC/LICENSE" "$OMARCHY_PATH"/ 2>/dev/null || true
+## install/ carries install/helpers/browser-policy.sh, which
+## omarchy-theme-set-browser and omarchy-install-browser-extensions source;
+## without it every theme switch fails at the browser step. The tree is inert
+## data (only sourced on demand), so vendoring the whole directory is safe.
+cp -a "$SRC/default" "$SRC/config" "$SRC/bin" "$SRC/themes" "$SRC/docs" "$SRC/shell" "$SRC/install" "$SRC/LICENSE" "$OMARCHY_PATH"/ 2>/dev/null || true
 
 ### Strip what is not needed for the config-only subset
 # Theme previews are ~6 MB of PNG; the config only reads colors.toml and
