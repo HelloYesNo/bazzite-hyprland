@@ -14,18 +14,30 @@ EX=/tmp/desktop-extras
 ## (btop semantics: aggregate all-core average from /proc/stat).
 ## gufo-models + gufo-models-menu: browse/install GGUF models from Hugging Face
 ## (gufo's own `model install` rejects arbitrary repos) and serve/register them.
+## gufo-store: the model store behind the local-ai bar widget — run/stop/reload
+## a downloaded model on either runner (gufo ROCm or llama.cpp Vulkan via the
+## Unsloth-managed build in ~/.unsloth), per-model/per-runner settings, and
+## HF search/install. Tracks the last-used model for the widget's right-click.
+## llm-hold: unload the active model unit, run a memory-heavy command, then
+## reload the model and wait until it is healthy again — lets an agent free RAM
+## for a build and have the local model back when the command finishes.
 ## gufo-agents-status: keeps the Omarchy agents-panel status file in step with
 ## the gufo units so the panel lists the local model without omarchy-local-ai.
 install -m0755 "$EX"/sys-resources \
                "$EX"/gufo-models \
                "$EX"/gufo-models-menu \
+               "$EX"/gufo-store \
+               "$EX"/llm-hold \
                "$EX"/gufo-agents-status \
                /usr/bin/
 
 ### 2. Bar widget modules (custom QML, type: "qml" in shell.json)
-## local-ai.qml: gufo on/off toggle + decode speed, right-click opens the model
-## browser in a floating terminal. Tracks both gufo quant units (IQ3_XXS /
-## IQ2_S); only one runs at a time.
+## local-ai.qml: the local-AI model store. Left-click opens a PopupCard panel
+## (runner toggle gufo / llama.cpp-Vulkan, per-model run/stop/reload, a
+## per-model/per-runner settings editor, and Hugging Face GGUF search/install);
+## right-click quick-toggles the last-used model with its saved settings. Drives
+## everything through the gufo-store CLI; tracks both gufo quant units
+## (IQ3_XXS / IQ2_S) plus llama.cpp units; only one model runs at a time.
 ## resources.qml: btop-style CPU/GPU/RAM/GTT readout with sparkline history,
 ## per-core tooltip, click opens btop.
 mkdir -p /etc/skel/.config/omarchy/bar/modules
@@ -111,5 +123,6 @@ EOF
 ## omarchy-launch-shell wrapper respawns it). The helper scripts in /usr/bin
 ## are already on PATH for every account.
 
-echo "Installed desktop extras: bar widgets (local-ai, resources), gufo-models"
-echo "tooling, agents-status timer units, and Bazzite keybinding fixes in skel"
+echo "Installed desktop extras: bar widgets (local-ai store, resources), gufo-store"
+echo "model store + llm-hold, gufo-models tooling, agents-status timer units, and"
+echo "Bazzite keybinding fixes in skel"

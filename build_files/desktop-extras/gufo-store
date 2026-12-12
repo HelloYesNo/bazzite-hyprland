@@ -1,0 +1,487 @@
+#!/usr/bin/env bash
+# gufo-store -- model store for local LLMs: gufo (ROCm) and llama.cpp (Vulkan).
+#
+# One entry point for the bar widget and the terminal:
+#   * catalog: every GGUF model in the registry, with per-runner units, live
+#     status, saved settings, and the last-used model.
+#   * run/stop/reload: start a model under a chosen runner. Only one model
+#     runs at a time (shared RAM/GTT budget), so run() stops the others first.
+#   * toggle-last: the widget's right-click -- start or unload the last-used
+#     model with its saved settings and runner.
+#   * set: per-model run settings (context, port, sampling, GPU layers, ...)
+#     persisted in config.json; systemd units are regenerated from them, so
+#     reload picks the new settings up for either runner.
+#   * search/install: Hugging Face browsing, delegated to gufo-models.
+#
+# Settings live in ~/.config/gufo-store/config.json; the model registry (what
+# each model is, its extra flags, its unit names) in ~/.config/gufo-store/
+# registry.json. Both are user-level and survive rebase.
+set -euo pipefail
+
+STORE_DIR="${GUFO_STORE_DIR:-$HOME/.config/gufo-store}"
+CONFIG="$STORE_DIR/config.json"
+REGISTRY="$STORE_DIR/registry.json"
+MODELS_DIR="${GUFO_MODELS_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/gufo/models}"
+GUFO_BIN="${GUFO_BIN:-/usr/bin/gufo}"
+
+usage() {
+    cat <<'USAGE'
+gufo-store -- model store: run downloaded GGUF models with gufo or llama.cpp Vulkan
+
+  gufo-store catalog [--json]            All models + runners + status + settings
+  gufo-store run <id> [--runner R]       Start a model (R: gufo|vulkan); stops others
+  gufo-store stop [id|all]               Stop one model, or every server
+  gufo-store reload <id> [--runner R]    Restart a model's unit (applies new settings)
+  gufo-store toggle-last                 Start/unload the last-used model (saved settings)
+  gufo-store set <id> [SETTINGS]         Save run settings; regenerates the unit
+      --runner R          runner the settings belong to (gufo|vulkan)
+      --ctx N             context tokens (0 = model native)
+      --port N            serve port
+      --temp T            sampling temperature
+      --top-k K / --top-p P   sampling filters
+      --ngl N             llama.cpp: GPU layers (99 = all)
+      --batch N           llama.cpp: batch size
+      --threads N         llama.cpp: CPU threads (0 = auto)
+      --speculative MODE  gufo: dflash2|mtp|off (model defaults kept when unset)
+  gufo-store settings <id> [--json]      Saved settings for one model
+  gufo-store search <query>              Search Hugging Face (via gufo-models)
+  gufo-store install <repo> [-f F] [-q Q] Download a repo into the model dir
+USAGE
+}
+
+need() {
+    command -v "$1" >/dev/null 2>&1 || { echo "missing required tool: $1" >&2; exit 1; }
+}
+
+slugify() {
+    echo "$1" | tr -c 'a-z0-9' '-' | sed 's/--*/-/g; s/^-//; s/-$//'
+}
+
+# ---------------------------------------------------------------- registry ---
+# The registry seeds itself on first use with the models already on disk.
+seed_registry() {
+    [ -f "$REGISTRY" ] && return 0
+    mkdir -p "$STORE_DIR"
+    local qwen4_dir="$MODELS_DIR/ISTA-DASLab-Qwen4-35B-A3B-GSQ-RCO-GGUF"
+    cat > "$REGISTRY" <<EOF
+{
+  "models": [
+    {
+      "id": "qwen4-iq3-xxs",
+      "label": "Qwen4-35B-A3B IQ3_XXS",
+      "dir": "$qwen4_dir",
+      "gguf": "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+      "served_name": "Qwen4-35B-A3B",
+      "gufo_unit": "gufo-serve-qwen4.service",
+      "gufo_extra": ["--speculative", "dflash2",
+                     "--dflash-model", "$qwen4_dir/Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf",
+                     "--mmproj", "$qwen4_dir/mmproj-Qwen4-35B-A3B-BF16.gguf"],
+      "vulkan_extra": ["--mmproj", "$qwen4_dir/mmproj-Qwen4-35B-A3B-BF16.gguf"]
+    },
+    {
+      "id": "qwen4-iq2-s",
+      "label": "Qwen4-35B-A3B IQ2_S",
+      "dir": "$qwen4_dir",
+      "gguf": "Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf",
+      "served_name": "Qwen4-35B-A3B",
+      "gufo_unit": "gufo-serve-qwen4-iq2s.service",
+      "gufo_extra": ["--speculative", "dflash2",
+                     "--dflash-model", "$qwen4_dir/Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf",
+                     "--mmproj", "$qwen4_dir/mmproj-Qwen4-35B-A3B-BF16.gguf"],
+      "vulkan_extra": ["--mmproj", "$qwen4_dir/mmproj-Qwen4-35B-A3B-BF16.gguf"]
+    }
+  ]
+}
+EOF
+}
+
+registry_models() {
+    jq -c '.models[]' "$REGISTRY"
+}
+
+# Config helpers: config.json { defaults: {gufo:{},vulkan:{}}, models: {id:{gufo:{},vulkan:{}}}, last: {id, runner} }
+config_init() {
+    [ -f "$CONFIG" ] && return 0
+    mkdir -p "$STORE_DIR"
+    cat > "$CONFIG" <<'EOF'
+{
+  "defaults": {
+    "gufo":   { "port": 8766, "ctx": 0 },
+    "vulkan": { "port": 8767, "ctx": 8192, "ngl": 99, "batch": 2048, "threads": 0 }
+  },
+  "models": {
+    "qwen4-iq3-xxs": { "gufo": { "ctx": 128000 } },
+    "qwen4-iq2-s":   { "gufo": { "ctx": 128000 } }
+  },
+  "last": null
+}
+EOF
+}
+
+# merged settings for one model+runner: defaults <- model overrides
+model_settings() {
+    local id="$1" runner="$2"
+    jq -c --arg id "$id" --arg r "$runner" '
+        (.defaults[$r] // {}) as $d
+        | ((.models[$r][$id]) // (.models[$id][$r]) // {}) as $m
+        | $d * $m' "$CONFIG"
+}
+
+# ------------------------------------------------------------------ runners ---
+# llama.cpp runner: prefer the Unsloth-managed build. Unsloth ships its own
+# Vulkan-enabled llama.cpp under ~/.unsloth/llama.cpp (persistent /var/home,
+# refreshed by `unsloth studio update`), built with $ORIGIN rpath so it runs
+# from a bare systemd environment. Fall back to a llama-server on PATH.
+UNSLOTH_LLAMA_BIN="$HOME/.unsloth/llama.cpp/build/bin/llama-server"
+llama_server_bin() {
+    if [ -x "$UNSLOTH_LLAMA_BIN" ]; then
+        echo "$UNSLOTH_LLAMA_BIN"
+    elif command -v llama-server >/dev/null 2>&1; then
+        command -v llama-server
+    elif [ -x "$HOME/.local/bin/llama-server" ]; then
+        echo "$HOME/.local/bin/llama-server"
+    else
+        return 1
+    fi
+}
+
+runner_available() {
+    case "$1" in
+        gufo)   [ -x "$GUFO_BIN" ] || command -v gufo >/dev/null 2>&1 ;;
+        vulkan) llama_server_bin >/dev/null 2>&1 ;;
+        *) return 1 ;;
+    esac
+}
+
+# ------------------------------------------------------------------- units ---
+unit_path() { echo "$HOME/.config/systemd/user/$1"; }
+
+unit_active() { systemctl --user is-active --quiet "$1" 2>/dev/null && echo active || echo inactive; }
+
+unit_name_for() {
+    local id="$1" runner="$2"
+    if [ "$runner" = gufo ]; then
+        registry_models | jq -r --arg id "$id" 'select(.id == $id) | .gufo_unit // ("gufo-serve-" + (.id | gsub("[^a-z0-9]"; "-")) + ".service")'
+    else
+        echo "llama-serve-$(slugify "$id").service"
+    fi
+}
+
+# Render a systemd unit for one model+runner from registry + config settings.
+# Prints the unit name on success.
+render_unit() {
+    local id="$1" runner="$2"
+    local model gguf dir served_name unit settings bin host port ctx extra_line
+    model=$(registry_models | jq -c --arg id "$id" 'select(.id == $id)')
+    [ -n "$model" ] || { echo "unknown model: $id" >&2; return 1; }
+    dir=$(jq -r '.dir' <<<"$model")
+    gguf="$dir/$(jq -r '.gguf' <<<"$model")"
+    served_name=$(jq -r '.served_name' <<<"$model")
+    settings=$(model_settings "$id" "$runner")
+    host=$(jq -r '.host // ""' <<<"$settings")
+    port=$(jq -r '.port' <<<"$settings")
+    ctx=$(jq -r '.ctx' <<<"$settings")
+    unit=$(unit_name_for "$id" "$runner")
+
+    if [ "$runner" = gufo ]; then
+        # Registry-supplied extra flags (dflash2 drafter, mmproj, ...).
+        extra_line=$(jq -r '(.gufo_extra // []) | join(" ")' <<<"$model")
+        [ -n "$extra_line" ] && extra_line=" \\\n  $extra_line"
+        local hostflag=""
+        [ -n "$host" ] && hostflag=" -i $host"
+        cat > "$(unit_path "$unit")" <<EOF
+[Unit]
+Description=gufo LLM server: $id (port $port)
+Documentation=https://github.com/gufo-org/gufo
+
+[Service]
+Type=simple
+ExecStart=$GUFO_BIN serve llm \\
+  -m $gguf \\
+  --served-model-name $served_name \\
+  -p $port$hostflag$extra_line$(
+    [ "$ctx" != "0" ] && [ -n "$ctx" ] && printf ' \\\n  -c %s' "$ctx")$(
+    jq -r 'if .temp != null then " \\\n  -t " + (.temp|tostring) else "" end' <<<"$settings")$(
+    jq -r 'if .top_k != null then " \\\n  --top-k " + (.top_k|tostring) else "" end' <<<"$settings")$(
+    jq -r 'if .top_p != null then " \\\n  --top-p " + (.top_p|tostring) else "" end' <<<"$settings")$(
+    jq -r 'if .speculative != null then " \\\n  --speculative " + .speculative else "" end' <<<"$settings")
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+EOF
+    else
+        bin=$(llama_server_bin) || { echo "llama-server not installed (build with GGML_VULKAN=ON)" >&2; return 1; }
+        local ngl batch threads
+        ngl=$(jq -r '.ngl // 99' <<<"$settings")
+        batch=$(jq -r '.batch // 2048' <<<"$settings")
+        threads=$(jq -r '.threads // 0' <<<"$settings")
+        extra_line=$(jq -r '(.vulkan_extra // []) | join(" ")' <<<"$model")
+        [ -n "$extra_line" ] && extra_line=" \\\n  $extra_line"
+        cat > "$(unit_path "$unit")" <<EOF
+[Unit]
+Description=llama.cpp (Vulkan) server: $id (port $port)
+
+[Service]
+Type=simple
+ExecStart=$bin \\
+  -m $gguf \\
+  --alias $served_name \\
+  --host ${host:-127.0.0.1} --port $port \\
+  -c $ctx -ngl $ngl -b $batch$(
+    [ "$threads" != "0" ] && [ -n "$threads" ] && printf ' -t %s' "$threads")$(
+    jq -r 'if .temp != null then " --temp " + (.temp|tostring) else "" end' <<<"$settings")$(
+    jq -r 'if .top_k != null then " --top-k " + (.top_k|tostring) else "" end' <<<"$settings")$(
+    jq -r 'if .top_p != null then " --top-p " + (.top_p|tostring) else "" end' <<<"$settings")$extra_line
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+EOF
+    fi
+    echo "$unit"
+}
+
+all_server_units() {
+    # Every generated server unit, running or not.
+    { compgen -G "$HOME/.config/systemd/user/gufo-serve-*.service" || true
+      compgen -G "$HOME/.config/systemd/user/llama-serve-*.service" || true; } \
+        | xargs -r -n1 basename | sort -u
+}
+
+record_last() {
+    local id="$1" runner="$2"
+    jq --arg id "$id" --arg r "$runner" '.last = {id: $id, runner: $r}' \
+        "$CONFIG" > "$CONFIG.tmp" && mv "$CONFIG.tmp" "$CONFIG"
+}
+
+# ----------------------------------------------------------------- catalog ---
+model_size_gib() {
+    # Sum every split part of the model (symlinks resolved).
+    local dir="$1" gguf="$2" total=0 base
+    base=$(basename "$gguf")
+    local f
+    for f in "$dir"/${base%-00001-of-*}-*; do
+        [ -e "$f" ] || continue
+        local s; s=$(stat -Lc %s "$f" 2>/dev/null || echo 0)
+        total=$((total + s))
+    done
+    awk -v t="$total" 'BEGIN { printf "%.2f", t / 1073741824 }'
+}
+
+catalog_json() {
+    seed_registry
+    config_init
+    local vulkan_bin="" ; vulkan_bin=$(llama_server_bin 2>/dev/null || true)
+    local gufo_ok=false; runner_available gufo && gufo_ok=true
+    local json='{"runners":{"gufo":{"available":'$gufo_ok'},"vulkan":{"available":'"$( [ -n "$vulkan_bin" ] && echo true || echo false )"'}}'
+    json="$json,\"vulkan_bin\":\"$vulkan_bin\""
+    local last; last=$(jq -c '.last // null' "$CONFIG")
+    json="$json,\"last\":$last,\"models\":["
+    local first=1 m
+    while IFS= read -r m; do
+        local id dir gguf label quant unit_g unit_v act_g act_v
+        id=$(jq -r '.id' <<<"$m")
+        dir=$(jq -r '.dir' <<<"$m")
+        gguf="$dir/$(jq -r '.gguf' <<<"$m")"
+        label=$(jq -r '.label' <<<"$m")
+        quant=$(basename "$gguf" | grep -oiE '(IQ[0-9][A-Z_]*S|IQ[0-9]_[A-Z]+|Q[0-9]_K_[A-Z]+|Q[0-9]_[A-Z]+|UD-[A-Z0-9_]+)' | head -1)
+        [ -n "$quant" ] || quant="?"
+        unit_g=$(unit_name_for "$id" gufo)
+        unit_v=$(unit_name_for "$id" vulkan)
+        act_g=$(unit_active "$unit_g")
+        act_v=$(unit_active "$unit_v")
+        local size; size=$(model_size_gib "$dir" "$gguf")
+        local installed=false; [ -e "$gguf" ] && installed=true
+        local s_g s_v
+        s_g=$(model_settings "$id" gufo)
+        s_v=$(model_settings "$id" vulkan)
+        [ "$first" = 1 ] || json="$json,"
+        first=0
+        json="$json{\"id\":\"$id\",\"label\":\"$label\",\"quant\":\"$quant\",\"size_gib\":$size,\"installed\":$installed,\"gguf\":\"$gguf\",\"runners\":{\"gufo\":{\"unit\":\"$unit_g\",\"active\":$([ "$act_g" = active ] && echo true || echo false),\"settings\":$s_g},\"vulkan\":{\"unit\":\"$unit_v\",\"active\":$([ "$act_v" = active ] && echo true || echo false),\"settings\":$s_v}}}"
+    done < <(registry_models)
+    json="$json]}"
+    jq . <<<"$json" 2>/dev/null || echo "$json"
+}
+
+# ------------------------------------------------------------------ actions ---
+cmd_run() {
+    local id="" runner="gufo" port=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --runner) runner="$2"; shift 2 ;;
+            --port) port="$2"; shift 2 ;;
+            *) id="$1"; shift ;;
+        esac
+    done
+    [ -n "$id" ] || { echo "usage: gufo-store run <id> [--runner gufo|vulkan]" >&2; exit 1; }
+    seed_registry; config_init
+    runner_available "$runner" || { echo "runner '$runner' is not available on this host" >&2; exit 1; }
+    registry_models | jq -e --arg id "$id" 'select(.id == $id) | .id' >/dev/null \
+        || { echo "unknown model: $id (see gufo-store catalog)" >&2; exit 1; }
+    if [ -n "$port" ]; then
+        jq --arg id "$id" --arg r "$runner" --argjson p "$port" \
+            '.models[$r] = (.models[$r] // {}) | .models[$r][$id] = ((.models[$r][$id] // {}) + {port: $p})' \
+            "$CONFIG" > "$CONFIG.tmp" && mv "$CONFIG.tmp" "$CONFIG"
+    fi
+
+    local unit; unit=$(render_unit "$id" "$runner") || exit 1
+    systemctl --user daemon-reload
+
+    # One model at a time: shared RAM/GTT budget, and both runners want the
+    # whole device. Stop every other server unit before starting this one.
+    local u
+    for u in $(all_server_units); do
+        [ "$u" = "$unit" ] && continue
+        systemctl --user is-active --quiet "$u" && systemctl --user stop "$u" || true
+    done
+
+    systemctl --user start "$unit"
+    record_last "$id" "$runner"
+    echo "started $id via $runner ($unit)"
+}
+
+cmd_stop() {
+    local target="${1:-all}"
+    seed_registry
+    if [ "$target" = all ]; then
+        local u
+        for u in $(all_server_units); do systemctl --user stop "$u" 2>/dev/null || true; done
+        echo "stopped all model servers"
+        return 0
+    fi
+    local model unit
+    model=$(registry_models | jq -c --arg id "$target" 'select(.id == $id)')
+    [ -n "$model" ] || { echo "unknown model: $target" >&2; exit 1; }
+    unit=$(unit_name_for "$target" gufo)
+    systemctl --user stop "$unit" 2>/dev/null || true
+    unit=$(unit_name_for "$target" vulkan)
+    systemctl --user stop "$unit" 2>/dev/null || true
+    echo "stopped $target"
+}
+
+cmd_reload() {
+    local id="" runner="gufo"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --runner) runner="$2"; shift 2 ;;
+            *) id="$1"; shift ;;
+        esac
+    done
+    [ -n "$id" ] || { echo "usage: gufo-store reload <id> [--runner gufo|vulkan]" >&2; exit 1; }
+    local unit; unit=$(render_unit "$id" "$runner") || exit 1
+    systemctl --user daemon-reload
+    systemctl --user restart "$unit"
+    record_last "$id" "$runner"
+    echo "reloaded $id via $runner ($unit)"
+}
+
+cmd_toggle_last() {
+    seed_registry; config_init
+    local id runner unit
+    id=$(jq -r '.last.id // empty' "$CONFIG")
+    runner=$(jq -r '.last.runner // "gufo"' "$CONFIG")
+    [ -n "$id" ] || { echo "no last-used model yet; run one from the store first" >&2; exit 1; }
+    unit=$(unit_name_for "$id" "$runner")
+    if systemctl --user is-active --quiet "$unit"; then
+        systemctl --user stop "$unit"
+        echo "unloaded $id ($runner)"
+    else
+        cmd_run "$id" --runner "$runner"
+    fi
+}
+
+cmd_set() {
+    local id="" runner="gufo"
+    local ctx="" port="" temp="" topk="" topp="" ngl="" batch="" threads="" spec=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --runner) runner="$2"; shift 2 ;;
+            --ctx) ctx="$2"; shift 2 ;;
+            --port) port="$2"; shift 2 ;;
+            --temp) temp="$2"; shift 2 ;;
+            --top-k) topk="$2"; shift 2 ;;
+            --top-p) topp="$2"; shift 2 ;;
+            --ngl) ngl="$2"; shift 2 ;;
+            --batch) batch="$2"; shift 2 ;;
+            --threads) threads="$2"; shift 2 ;;
+            --speculative) spec="$2"; shift 2 ;;
+            *) id="$1"; shift ;;
+        esac
+    done
+    [ -n "$id" ] || { echo "usage: gufo-store set <id> [--runner R] [--ctx N] ..." >&2; exit 1; }
+    seed_registry; config_init
+
+    local jqargs=(--arg id "$id" --arg r "$runner")
+    local filter='.models[$r] = (.models[$r] // {}) | .models[$r][$id] = ((.models[$r][$id] // {}) + '
+    local additions=()
+    [ -n "$ctx" ]      && additions+=("ctx: ($ctx | tonumber)")
+    [ -n "$port" ]     && additions+=("port: ($port | tonumber)")
+    [ -n "$temp" ]     && additions+=("temp: ($temp | tonumber)")
+    [ -n "$topk" ]     && additions+=("top_k: ($topk | tonumber)")
+    [ -n "$topp" ]     && additions+=("top_p: ($topp | tonumber)")
+    [ -n "$ngl" ]      && additions+=("ngl: ($ngl | tonumber)")
+    [ -n "$batch" ]    && additions+=("batch: ($batch | tonumber)")
+    [ -n "$threads" ]  && additions+=("threads: ($threads | tonumber)")
+    if [ -n "$spec" ]; then jqargs+=(--arg spec "$spec"); additions+=("speculative: \$spec"); fi
+    if [ "${#additions[@]}" -eq 0 ]; then
+        echo "nothing to set (pass --ctx/--port/--temp/... )" >&2; exit 1
+    fi
+    local joiner; joiner=$(IFS=,; echo "${additions[*]}")
+    filter="$filter{$joiner})"
+    jq "${jqargs[@]}" "$filter" "$CONFIG" > "$CONFIG.tmp" && mv "$CONFIG.tmp" "$CONFIG"
+
+    # Regenerate the unit so the next start/reload uses the new settings.
+    local unit; unit=$(render_unit "$id" "$runner") || exit 1
+    systemctl --user daemon-reload
+    echo "saved settings for $id ($runner); unit $unit regenerated"
+    echo "apply with: gufo-store reload $id --runner $runner"
+}
+
+cmd_settings() {
+    local id="${1:?usage: gufo-store settings <id>}"
+    seed_registry; config_init
+    jq --arg id "$id" '{
+        gufo: ((.defaults.gufo // {}) * ((.models.gufo[$id] // .models[$id].gufo) // {})),
+        vulkan: ((.defaults.vulkan // {}) * ((.models.vulkan[$id] // .models[$id].vulkan) // {}))
+    }' "$CONFIG"
+}
+
+# HF search for GGUF repos. --json emits structured rows for the bar widget;
+# the default mirrors gufo-models' human-readable output.
+cmd_search() {
+    local as_json=false q=""
+    for a in "$@"; do
+        case "$a" in
+            --json) as_json=true ;;
+            *) q="$a" ;;
+        esac
+    done
+    need curl; need jq
+    local api="https://huggingface.co/api/models"
+    local qenc=""
+    [ -n "$q" ] && qenc=$(jq -rn --arg q "$q" '$q | @uri')
+    local resp
+    resp=$(curl -fsS --max-time 20 "$api?filter=gguf&sort=downloads&limit=20${qenc:+&search=$qenc}")
+    if $as_json; then
+        jq -c '[.[] | {id, downloads, likes}]' <<<"$resp"
+    else
+        jq -r '.[] | "\((.downloads / 1000) | round)k dl  \(.likes) likes  \(.id)"' <<<"$resp"
+    fi
+}
+
+case "${1:-}" in
+    catalog)      shift; catalog_json ;;
+    run)          shift; cmd_run "$@" ;;
+    stop)         shift; cmd_stop "$@" ;;
+    reload)       shift; cmd_reload "$@" ;;
+    toggle-last)  cmd_toggle_last ;;
+    set)          shift; cmd_set "$@" ;;
+    settings)     shift; cmd_settings "$@" ;;
+    search)       shift; cmd_search "$@" ;;
+    install)      shift; exec gufo-models install "$@" ;;
+    "" | -h | --help | help) usage ;;
+    *) usage; exit 1 ;;
+esac

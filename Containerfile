@@ -85,8 +85,9 @@ RUN --mount=type=bind,from=ctx,source=/omarchy-install.sh,target=/tmp/omarchy-in
     --mount=type=tmpfs,dst=/tmp \
     bash /tmp/omarchy-install.sh
 
-### Desktop extras: bar widgets (local-AI toggle, btop-style resources),
-### gufo-models tooling, agents-status timer units, Bazzite keybinding fixes.
+### Desktop extras: bar widgets (local-AI model store, btop-style resources),
+### gufo-store / llm-hold / gufo-models tooling, agents-status timer units,
+### Bazzite keybinding fixes.
 ## Runs after omarchy-install.sh, which creates the skel config this patches.
 RUN --mount=type=bind,from=ctx,source=/desktop-extras.sh,target=/tmp/desktop-extras.sh \
     --mount=type=bind,from=ctx,source=/desktop-extras,target=/tmp/desktop-extras \
