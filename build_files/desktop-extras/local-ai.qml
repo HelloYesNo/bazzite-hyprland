@@ -43,7 +43,11 @@ Item {
   // ---- live state -------------------------------------------------------
   property var catalog: null            // parsed `gufo-store catalog` JSON
   property bool active: false           // any model server unit running
-  property real tps: 0                  // decode speed from status.json
+  property real tps: 0                  // displayed decode speed (live while generating)
+  property real lastTps: 0              // last completed decode speed (idle fallback)
+  property int activePort: 0            // port of the currently-running server
+  property real prevTokens: -1          // previous tokens_predicted_total counter
+  property real prevTime: 0             // wall-clock ms of the previous sample
   property string lastLabel: ""         // label of the last-used model
 
   // ---- panel state ------------------------------------------------------
@@ -110,11 +114,18 @@ Item {
       root.catalog = c
       var anyActive = false
       var ms = c.models || []
+      var ap = 0
       for (var i = 0; i < ms.length; i++) {
         var r = ms[i].runners || {}
-        if ((r.gufo && r.gufo.active) || (r.vulkan && r.vulkan.active)) { anyActive = true; break }
+        var act = (r.gufo && r.gufo.active) ? r.gufo
+                : ((r.vulkan && r.vulkan.active) ? r.vulkan : null)
+        if (act) {
+          anyActive = true
+          if (!ap && act.port) ap = Number(act.port) || 0
+        }
       }
       root.active = anyActive
+      root.activePort = ap
       if (c.last) {
         for (var j = 0; j < ms.length; j++)
           if (ms[j].id === c.last.id) { root.lastLabel = ms[j].label; break }
@@ -139,12 +150,71 @@ Item {
     try {
       var models = JSON.parse(s).models
       for (var id in models) {
-        root.tps = Number(models[id].decode_tok_s) || 0
+        root.lastTps = Number(models[id].decode_tok_s) || 0
         break
       }
     } catch (e) {
-      root.tps = 0
+      root.lastTps = 0
     }
+  }
+
+  // ---- live decode speed -------------------------------------------------
+  // The server exposes Prometheus counters at /metrics. tokens_predicted_total
+  // climbs while a generation is in flight, so the delta between two samples
+  // spaced ~2s apart is the *current* decode speed (the seconds counter only
+  // updates at completion, so it can't be used live). When idle we fall back
+  // to the last completed request's speed so the readout stays meaningful.
+  Process {
+    id: metricsProc
+    command: ["bash", "-c", "true"]
+    stdout: StdioCollector {
+      id: metricsOut
+      waitForEnd: true
+      onStreamFinished: root.applyMetrics(metricsOut.text)
+    }
+  }
+
+  function numMetric(text, name) {
+    var m = String(text).match(new RegExp("^" + name + " ([0-9.eE+-]+)", "m"))
+    return m ? Number(m[1]) : -1
+  }
+
+  function fetchMetrics() {
+    if (root.activePort <= 0) {
+      root.tps = root.lastTps
+      return
+    }
+    if (metricsProc.running) return
+    metricsProc.command = ["curl", "-s", "--max-time", "2",
+                          "http://127.0.0.1:" + root.activePort + "/metrics"]
+    metricsProc.running = true
+  }
+
+  function applyMetrics(text) {
+    var tok = root.numMetric(text, "llamacpp:tokens_predicted_total")
+    var gauge = root.numMetric(text, "llamacpp:predicted_tokens_seconds")
+    var now = Date.now()
+    var live = 0
+    if (root.prevTokens >= 0 && tok > root.prevTokens) {
+      var dt = (now - root.prevTime) / 1000
+      if (dt > 0) live = (tok - root.prevTokens) / dt
+    }
+    root.prevTokens = tok
+    root.prevTime = now
+    if (live > 0) root.tps = live
+    else if (gauge > 0) root.tps = gauge
+    else root.tps = root.lastTps
+  }
+
+  // Refresh the live speed every 2 seconds (the catalog/status poll stays at
+  // 3s; only the speed readout needs the tighter cadence).
+  Timer {
+    id: metricsPoll
+    interval: 2000
+    running: true
+    repeat: true
+    triggeredOnStart: true
+    onTriggered: root.fetchMetrics()
   }
 
   // Generic action process: runs a gufo-store subcommand and reports the result.
@@ -264,6 +334,15 @@ Item {
     root.dDflash = s.dflash_model !== undefined && s.dflash_model !== null ? String(s.dflash_model) : ""
     root.dMmproj = s.mmproj !== undefined && s.mmproj !== null ? String(s.mmproj) : ""
     root.dVision = s.vision === true ? "on" : "off"
+    // The editor is appended below the model list; scroll it into view once
+    // the layout has grown, otherwise it can open below the visible card.
+    Qt.callLater(root.scrollToSettings)
+  }
+
+  function scrollToSettings() {
+    if (!scroller || !settingsEditor) return
+    var maxY = Math.max(0, scroller.contentHeight - scroller.height)
+    scroller.contentY = Math.max(0, Math.min(settingsEditor.y - 8, maxY))
   }
 
   function saveSettings() {
@@ -387,13 +466,15 @@ Item {
     // the grab just after that click settles, so outside clicks dismiss.
     triggerMode: "manual"
     contentWidth: 480
-    contentHeight: storePanel.fittedContentHeight(bodyCol.implicitHeight)
+    contentHeight: storePanel.fittedContentHeight(panelCol.implicitHeight)
 
     ColumnLayout {
-      id: bodyCol
-      spacing: 10
+      id: panelCol
+      anchors.fill: parent
+      spacing: 8
 
-      // Header: title + Studio launch + close.
+      // Header: title + Studio launch + close. Stays pinned while the body
+      // scrolls, so the panel can always be dismissed.
       RowLayout {
         Layout.fillWidth: true
         spacing: 8
@@ -418,6 +499,25 @@ Item {
           onClicked: root.panelOpen = false
         }
       }
+
+      // Everything below the header scrolls. The settings editor plus the
+      // install section is taller than a 1080p (or scaled) screen, and the
+      // popup is capped to the work area -- without this the lower fields and
+      // Save/Close buttons were simply clipped and unreachable.
+      Flickable {
+        id: scroller
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        implicitHeight: bodyCol.implicitHeight
+        contentWidth: width
+        contentHeight: bodyCol.implicitHeight
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+
+        ColumnLayout {
+          id: bodyCol
+          width: scroller.width
+          spacing: 10
 
       // Runner toggle.
       RowLayout {
@@ -463,17 +563,10 @@ Item {
         font.bold: true
       }
 
-      Flickable {
+      Column {
+        id: modelCol
         Layout.fillWidth: true
-        Layout.preferredHeight: Math.min(240, modelCol.implicitHeight)
-        contentHeight: modelCol.implicitHeight
-        clip: true
-        boundsBehavior: Flickable.StopAtBounds
-
-        Column {
-          id: modelCol
-          width: parent.width
-          spacing: 8
+        spacing: 8
 
           Repeater {
             model: root.shownModels
@@ -560,7 +653,10 @@ Item {
                     text: "⚙"
                     tooltipText: "settings"
                     selected: root.expandedModel === modelData.id
-                    onClicked: root.openSettings(modelData)
+                    onClicked: {
+                      if (root.expandedModel === modelData.id) root.expandedModel = ""
+                      else root.openSettings(modelData)
+                    }
                   }
                 }
 
@@ -594,7 +690,6 @@ Item {
             font.pixelSize: 11
             wrapMode: Text.Wrap
           }
-        }
       }
 
       // The llama.cpp store is Unsloth Studio's: models are downloaded there
@@ -619,6 +714,7 @@ Item {
 
       // Settings editor (shown when a model's gear is clicked). Per model+runner.
       ColumnLayout {
+        id: settingsEditor
         Layout.fillWidth: true
         visible: root.expandedModel !== ""
         spacing: 6
@@ -754,19 +850,6 @@ Item {
             onTextEdited: root.dThreads = text
             onAccepted: root.saveSettings(); Layout.fillWidth: true }
         }
-
-        RowLayout {
-          Layout.alignment: Qt.AlignRight
-          spacing: 8
-          Button {
-            text: "save"
-            onClicked: root.saveSettings()
-          }
-          Button {
-            text: "close"
-            onClicked: root.expandedModel = ""
-          }
-        }
       }
 
       // HF search + install for the gufo store. The Vulkan store is filled by
@@ -852,6 +935,8 @@ Item {
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         visible: root.statusMsg !== ""
+      }
+        }
       }
     }
   }
