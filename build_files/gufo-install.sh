@@ -97,3 +97,37 @@ echo "gufo ${GUFO_VERSION} installed. Check the host with: gufo diagnose"
 echo "Serve a model with: gufo serve --host 0.0.0.0 --port 8080 llm --model <path-or-id>"
 echo "(Users need access to /dev/kfd, /dev/dri and /dev/accel/accel0 --"
 echo " sudo usermod -aG video,render \$USER if gufo diagnose asks for it.)"
+
+### On-demand gufo server unit (shipped, deliberately NOT enabled)
+## The Qwen4-35B-A3B server unit lands in /etc/skel so new accounts get it.
+## It is not enabled: the model must not run in the background all the time.
+## Start/stop it on demand:
+##   systemctl --user start|stop gufo-serve-qwen4
+## Existing accounts copy it once:
+##   mkdir -p ~/.config/systemd/user
+##   cp /etc/skel/.config/systemd/user/gufo-serve-qwen4.service ~/.config/systemd/user/
+##   systemctl --user daemon-reload
+## Paths assume the model tree at /run/media/system/SPACE/Models/gufo (this
+## image's hardware layout); adjust -m/--dflash-model/--mmproj if it moves.
+mkdir -p /etc/skel/.config/systemd/user
+cat > /etc/skel/.config/systemd/user/gufo-serve-qwen4.service <<'EOF'
+[Unit]
+Description=gufo Qwen4-35B-A3B OpenAI-compatible LLM server (port 8766)
+Documentation=https://github.com/gufo-org/gufo
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/gufo serve llm \
+  -m /run/media/system/SPACE/Models/gufo/ISTA-DASLab-Qwen4-35B-A3B-GSQ-RCO-GGUF/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf \
+  --served-model-name Qwen4-35B-A3B \
+  --speculative dflash2 \
+  --dflash-model /run/media/system/SPACE/Models/gufo/ISTA-DASLab-Qwen4-35B-A3B-GSQ-RCO-GGUF/Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf \
+  --mmproj /run/media/system/SPACE/Models/gufo/ISTA-DASLab-Qwen4-35B-A3B-GSQ-RCO-GGUF/mmproj-Qwen4-35B-A3B-BF16.gguf \
+  -p 8766 -c 128000
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+EOF
+chmod 0644 /etc/skel/.config/systemd/user/gufo-serve-qwen4.service
