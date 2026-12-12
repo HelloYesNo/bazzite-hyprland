@@ -78,6 +78,7 @@ gufo-store -- model store: run downloaded GGUF models with gufo or Unsloth Studi
       --runner R          runner the settings belong to (gufo|vulkan)
       --ctx N             context tokens (0 = model native)
       --port N            serve port
+      --name NAME         gufo: served model name (default: family name)
       --temp T            sampling temperature
       --top-k K / --top-p P   sampling filters
       --ngl N             llama.cpp: GPU layers (99 = all)
@@ -330,7 +331,16 @@ sync_registry() {
         local old; old=$(jq -r '.stamp // ""' "$REGISTRY" 2>/dev/null || true)
         if [ "$old" = "$stamp" ]; then return 0; fi
     fi
-    registry_build > "$REGISTRY.tmp" && mv "$REGISTRY.tmp" "$REGISTRY"
+    # Unique temp: the widget polls `catalog` every few seconds, so two
+    # rebuilds can overlap. A shared .tmp name made one of them fail with
+    # "mv: cannot stat ... registry.json.tmp", which could abort an action.
+    local tmp; tmp=$(mktemp "$REGISTRY.XXXXXX") || return 1
+    if registry_build > "$tmp"; then
+        mv -f "$tmp" "$REGISTRY"
+    else
+        rm -f "$tmp"
+        return 1
+    fi
 }
 
 registry_models() {
@@ -339,12 +349,35 @@ registry_models() {
 
 # Config helpers: config.json { defaults: {gufo:{},vulkan:{}},
 #   models: {gufo:{id:{}},vulkan:{id:{}}}, last: {id, runner} }
+# Atomically install a freshly written config: only valid JSON objects ever
+# replace the live file, and never via a shared temp name. Concurrent widget
+# actions and the catalog poll used to race on `config.json.tmp`, which could
+# leave config.json truncated to zero bytes and break the whole catalog.
+config_commit() {
+    local tmp="$1"
+    if jq -e 'type == "object"' "$tmp" >/dev/null 2>&1; then
+        mv "$tmp" "$CONFIG"
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
 config_init() {
-    if [ -f "$CONFIG" ]; then
+    mkdir -p "$STORE_DIR"
+    if [ -s "$CONFIG" ] && jq -e 'type == "object"' "$CONFIG" >/dev/null 2>&1; then
         migrate_config_ids
         return 0
     fi
-    mkdir -p "$STORE_DIR"
+    if [ -f "$CONFIG" ]; then
+        local bad="$CONFIG.corrupt.$(date +%Y%m%d%H%M%S)"
+        if mv "$CONFIG" "$bad" 2>/dev/null; then
+            echo "gufo-store: config.json was empty/invalid; reset (backup: ${bad##*/})" >&2
+        else
+            rm -f "$CONFIG"
+            echo "gufo-store: config.json was empty/invalid; reset" >&2
+        fi
+    fi
     cat > "$CONFIG" <<'EOF'
 {
   "defaults": {
@@ -364,7 +397,8 @@ EOF
 migrate_config_ids() {
     command -v jq >/dev/null 2>&1 || return 0
     [ -f "$REGISTRY" ] || return 0
-    local ids; ids=$(jq -c '[.models[].id]' "$REGISTRY") || return 0
+    local ids tmp; ids=$(jq -c '[.models[].id]' "$REGISTRY") || return 0
+    tmp=$(mktemp "$CONFIG.XXXXXX") || return 0
     if jq --argjson ids "$ids" '
         def suffix($k): ($k | split("-") | .[-2:]) | join("-");
         def renemap($k): ($ids | map(select(endswith("-" + suffix($k)))) | .[0]) // $k;
@@ -388,20 +422,25 @@ migrate_config_ids() {
         | if (.last | type) == "object" and (.last.id? != null) then
             .last = { id: renemap(.last.id), runner: (.last.runner // "gufo") }
           else . end
-    ' "$CONFIG" > "$CONFIG.tmp" 2>/dev/null; then
-        if ! cmp -s "$CONFIG.tmp" "$CONFIG"; then
-            mv "$CONFIG.tmp" "$CONFIG"
+    ' "$CONFIG" > "$tmp" 2>/dev/null; then
+        if ! cmp -s "$tmp" "$CONFIG"; then
+            config_commit "$tmp"
         else
-            rm -f "$CONFIG.tmp"
+            rm -f "$tmp"
         fi
     else
-        rm -f "$CONFIG.tmp"
+        rm -f "$tmp"
     fi
 }
 
 # merged settings for one model+runner: defaults <- model overrides
 model_settings() {
     local id="$1" runner="$2"
+    # A missing/empty/corrupt config must never take the catalog down.
+    if ! jq -e 'type == "object"' "$CONFIG" >/dev/null 2>&1; then
+        echo '{}'
+        return 0
+    fi
     jq -c --arg id "$id" --arg r "$runner" '
         (.defaults[$r] // {}) as $d
         | ((.models[$r][$id]) // (.models[$id][$r]) // {}) as $m
@@ -419,6 +458,7 @@ effective_settings() {
     dflash=$(jq -r '.gufo_dflash // ""' <<<"$m")
     mmproj=$(jq -r '.gufo_mmproj // ""' <<<"$m")
     local saved; saved=$(model_settings "$id" "$runner")
+    [ -n "$saved" ] || saved='{}'
     jq -n --argjson saved "$saved" --arg rspec "$spec" --arg rdf "$dflash" --arg rmm "$mmproj" --arg runner "$runner" '
         ($saved.speculative // (if $runner == "gufo" then (if $rspec != "" then $rspec elif $rdf != "" then "dflash2" else "" end) else "" end)) as $spec
         | ($saved.dflash_model // (if $rdf != "" then $rdf else null end)) as $df
@@ -481,8 +521,9 @@ render_unit() {
     model=$(registry_models | jq -c --arg id "$id" 'select(.id == $id)')
     [ -n "$model" ] || { echo "unknown model: $id" >&2; return 1; }
     gguf=$(jq -r '.gguf' <<<"$model")
-    served_name=$(jq -r '.served_name' <<<"$model")
     settings=$(effective_settings "$id" "$runner")
+    served_name=$(jq -r '.served_name // empty' <<<"$settings")
+    [ -n "$served_name" ] || served_name=$(jq -r '.served_name' <<<"$model")
     local host port ctx spec dflash mmproj vision
     host=$(jq -r '.host // ""' <<<"$settings")
     port=$(jq -r '.port' <<<"$settings")
@@ -565,10 +606,33 @@ all_server_units() {
         | xargs -r -n1 basename | sort -u
 }
 
+# Server units whose ExecStart names the same weights file as this model.
+# Catches hand-named units (e.g. gufo-serve-qwen4.service for the IQ3 card)
+# whose file name does not follow the id-based convention.
+units_for_model() {
+    local id="$1" gguf target u mp
+    gguf=$(registry_models | jq -r --arg id "$id" 'select(.id == $id) | .gguf // empty')
+    [ -n "$gguf" ] || return 0
+    target=$(readlink -f "$gguf" 2>/dev/null || printf '%s' "$gguf")
+    for u in "$UNIT_DIR"/gufo-serve-*.service "$UNIT_DIR"/llama-serve-*.service; do
+        [ -f "$u" ] || continue
+        mp=$(unit_parse "$u" | cut -d'|' -f1)
+        [ -n "$mp" ] || continue
+        mp=$(readlink -f "$mp" 2>/dev/null || printf '%s' "$mp")
+        [ "$mp" = "$target" ] && basename "$u"
+    done
+    return 0
+}
+
 record_last() {
-    local id="$1" runner="$2"
-    jq --arg id "$id" --arg r "$runner" '.last = {id: $id, runner: $r}' \
-        "$CONFIG" > "$CONFIG.tmp" && mv "$CONFIG.tmp" "$CONFIG"
+    local id="$1" runner="$2" tmp
+    tmp=$(mktemp "$CONFIG.XXXXXX") || return 1
+    if jq --arg id "$id" --arg r "$runner" '.last = {id: $id, runner: $r}' \
+        "$CONFIG" > "$tmp" 2>/dev/null; then
+        config_commit "$tmp" || true
+    else
+        rm -f "$tmp"
+    fi
 }
 
 # ----------------------------------------------------------------- catalog ---
@@ -650,9 +714,15 @@ cmd_run() {
         exit 1
     fi
     if [ -n "$port" ]; then
-        jq --arg id "$id" --arg r "$runner" --argjson p "$port" \
+        local ptmp; ptmp=$(mktemp "$CONFIG.XXXXXX") || ptmp=""
+        if [ -n "$ptmp" ] && jq --arg id "$id" --arg r "$runner" --argjson p "$port" \
             '.models[$r] = (.models[$r] // {}) | .models[$r][$id] = ((.models[$r][$id] // {}) + {port: $p})' \
-            "$CONFIG" > "$CONFIG.tmp" && mv "$CONFIG.tmp" "$CONFIG"
+            "$CONFIG" > "$ptmp" 2>/dev/null; then
+            config_commit "$ptmp" || true
+        else
+            [ -z "$ptmp" ] || rm -f "$ptmp"
+            echo "warning: could not save port for $id" >&2
+        fi
     fi
 
     local unit; unit=$(unit_name_for "$id" "$runner")
@@ -691,11 +761,28 @@ cmd_stop() {
     fi
     model=$(registry_models | jq -c --arg id "$target" 'select(.id == $id)')
     [ -n "$model" ] || { echo "unknown model: $target" >&2; exit 1; }
-    unit=$(unit_name_for "$target" gufo)
-    systemctl --user stop "$unit" 2>/dev/null || true
-    unit=$(unit_name_for "$target" vulkan)
-    systemctl --user stop "$unit" 2>/dev/null || true
-    echo "stopped $target"
+    # Stop every unit that actually serves this model: the canonical name from
+    # the registry, both generated names, and any unit whose ExecStart points
+    # at the same weights file (catches hand-named units).
+    local units=() seen=" " u stopped=0
+    units+=("$(unit_name_for "$target" gufo)")
+    units+=("llama-serve-$(slugify "$target").service")
+    while IFS= read -r u; do
+        [ -n "$u" ] && units+=("$u")
+    done < <(units_for_model "$target")
+    for u in "${units[@]}"; do
+        [ -n "$u" ] || continue
+        case "$seen" in *" $u "*) continue ;; esac
+        seen="$seen$u "
+        if systemctl --user is-active --quiet "$u"; then
+            systemctl --user stop "$u" && stopped=1
+        fi
+    done
+    if [ "$stopped" = 1 ]; then
+        echo "stopped $target"
+    else
+        echo "$target is not running"
+    fi
 }
 
 cmd_reload() {
@@ -732,12 +819,13 @@ cmd_toggle_last() {
 
 cmd_set() {
     local id="" runner="gufo"
-    local ctx="" port="" temp="" topk="" topp="" ngl="" batch="" threads="" spec="" vision="" dflash="" mmproj=""
+    local ctx="" port="" name="" temp="" topk="" topp="" ngl="" batch="" threads="" spec="" vision="" dflash="" mmproj=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --runner) runner="$2"; shift 2 ;;
             --ctx) ctx="$2"; shift 2 ;;
             --port) port="$2"; shift 2 ;;
+            --name) name="$2"; shift 2 ;;
             --temp) temp="$2"; shift 2 ;;
             --top-k) topk="$2"; shift 2 ;;
             --top-p) topp="$2"; shift 2 ;;
@@ -768,6 +856,7 @@ cmd_set() {
     [ -n "$spec" ]     && additions+=("speculative: \$spec")
     [ -n "$dflash" ]   && additions+=("dflash_model: \$dflash")
     [ -n "$mmproj" ]   && additions+=("mmproj: \$mmproj")
+    [ -n "$name" ]     && additions+=("served_name: \$name")
     if [ -n "$vision" ]; then
         case "$vision" in
             on|true|1)   additions+=("vision: true") ;;
@@ -779,12 +868,20 @@ cmd_set() {
     [ -n "$spec" ]   && jqargs+=(--arg spec "$spec")
     [ -n "$dflash" ] && jqargs+=(--arg dflash "$dflash")
     [ -n "$mmproj" ] && jqargs+=(--arg mmproj "$mmproj")
+    [ -n "$name" ]   && jqargs+=(--arg name "$name")
     if [ "${#additions[@]}" -eq 0 ]; then
         echo "nothing to set (pass --ctx/--port/--temp/... )" >&2; exit 1
     fi
     local joiner; joiner=$(IFS=,; echo "${additions[*]}")
     filter="$filter{$joiner})"
-    jq "${jqargs[@]}}" "$filter" "$CONFIG" > "$CONFIG.tmp" && mv "$CONFIG.tmp" "$CONFIG"
+    local stmp; stmp=$(mktemp "$CONFIG.XXXXXX") || { echo "cannot save settings" >&2; exit 1; }
+    if jq "${jqargs[@]}" "$filter" "$CONFIG" > "$stmp" 2>/dev/null; then
+        config_commit "$stmp" || { echo "cannot save settings" >&2; exit 1; }
+    else
+        rm -f "$stmp"
+        echo "cannot save settings" >&2
+        exit 1
+    fi
 
     # Regenerate the unit so the next start/reload uses the new settings.
     local unit; unit=$(render_unit "$id" "$runner") || exit 1

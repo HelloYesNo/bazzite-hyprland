@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell.Io
+import Quickshell.Hyprland
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -47,6 +48,7 @@ Item {
 
   // ---- panel state ------------------------------------------------------
   property bool panelOpen: false
+  property bool grabArmed: false
   property string selectedRunner: "gufo"
   property bool runnerChosen: false
   property string expandedModel: ""     // id whose settings editor is open
@@ -353,10 +355,10 @@ Item {
     bar: root.bar
     owner: "local-ai-store"
     open: root.panelOpen
-    // Not "click": PopupCard's click focus-grab clears on the very click that
-    // opens the panel (the bar widget is outside the popup window), so the
-    // panel would flash open and shut. We dismiss via the widget toggle and a
-    // close button instead — the same no-grab philosophy as KeyboardPanel.
+    // Not "click": PopupCard's built-in grab would clear on the very click
+    // that opens the panel (the bar widget is outside the popup window).
+    // Instead, grabArmed + HyprlandFocusGrab at the bottom of this file arm
+    // the grab just after that click settles, so outside clicks dismiss.
     triggerMode: "manual"
     contentWidth: 480
     contentHeight: storePanel.fittedContentHeight(bodyCol.implicitHeight)
@@ -762,5 +764,27 @@ Item {
         visible: root.statusMsg !== ""
       }
     }
+  }
+
+  // Outside-click dismissal. The grab is armed a moment after the panel opens
+  // so the opening click (which lands on the bar, outside the popup window)
+  // cannot clear it immediately. Once armed, a click anywhere outside the
+  // panel or the bar closes the panel.
+  Timer {
+    id: grabArm
+    interval: 220
+    onTriggered: root.grabArmed = true
+  }
+
+  onPanelOpenChanged: {
+    root.grabArmed = false
+    if (root.panelOpen) grabArm.restart()
+    else grabArm.stop()
+  }
+
+  HyprlandFocusGrab {
+    active: root.panelOpen && root.grabArmed
+    windows: storePanel.anchorWindow ? [storePanel, storePanel.anchorWindow] : [storePanel]
+    onCleared: if (root.panelOpen) root.panelOpen = false
   }
 }

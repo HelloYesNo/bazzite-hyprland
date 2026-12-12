@@ -18,6 +18,8 @@ EX=/tmp/desktop-extras
 ## a downloaded model on either runner (gufo ROCm or llama.cpp Vulkan via the
 ## Unsloth-managed build in ~/.unsloth), per-model/per-runner settings, and
 ## HF search/install. Tracks the last-used model for the widget's right-click.
+## gufo-dflash2-fix: rewrite a GGUF's token embedding + output head to Q8_0 so
+## gufo's DFlash2 loader accepts it (upstream quants often keep BF16/Q6_K).
 ## llm-hold: unload the active model unit, run a memory-heavy command, then
 ## reload the model and wait until it is healthy again — lets an agent free RAM
 ## for a build and have the local model back when the command finishes.
@@ -27,6 +29,7 @@ install -m0755 "$EX"/sys-resources \
                "$EX"/gufo-models \
                "$EX"/gufo-models-menu \
                "$EX"/gufo-store \
+               "$EX"/gufo-dflash2-fix \
                "$EX"/llm-hold \
                "$EX"/gufo-agents-status \
                /usr/bin/

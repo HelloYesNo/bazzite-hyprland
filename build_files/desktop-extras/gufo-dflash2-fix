@@ -1,0 +1,377 @@
+#!/usr/bin/env bash
+# gufo-dflash2-fix -- make a GGUF DFlash2-compatible in one command.
+#
+# gufo's Qwen4/Inkling2 DFlash2 loaders require the served model's
+# `token_embd.weight` and `output.weight` tensors to be Q8_0. Many upstream
+# quants keep one or both at BF16 / Q6_K / IQ4_NL, so the server refuses to
+# start with:
+#
+#   DFlash2 needs the Q8_0 token embedding and output head
+#
+# This tool rewrites the selected tensors (default: both of the above) to
+# Q8_0 and copies every other tensor byte-for-byte. All metadata is preserved,
+# so the result is the same model/quant with only the DFlash2-fixed tensors
+# changed. Split models are supported: point it at the `-00001-of-0000N.gguf`
+# shard, and it will lay out a new directory with the other shards linked.
+#
+# Examples:
+#   gufo-dflash2-fix --check  model-00001-of-00002.gguf
+#   gufo-dflash2-fix --in-place model-00001-of-00002.gguf
+#   gufo-dflash2-fix -o /path/to/model-dflash2 model-00001-of-00002.gguf
+#   gufo-dflash2-fix -o fixed.gguf single-file-model.gguf
+#
+# Run `gufo-dflash2-fix --help` for all options.
+set -euo pipefail
+
+find_python() {
+    local p
+    for p in "${GUFO_DFLASH2_PY:-}" \
+             "$HOME/.unsloth/studio/unsloth_studio/bin/python3" \
+             "$HOME/.unsloth/studio/unsloth_studio/bin/python" \
+             "$HOME/.unsloth/studio/bin/python3"; do
+        [ -n "$p" ] && [ -x "$p" ] || continue
+        if "$p" -c 'import gguf, numpy' >/dev/null 2>&1; then
+            printf '%s\n' "$p"
+            return 0
+        fi
+    done
+    for p in python3 python; do
+        command -v "$p" >/dev/null 2>&1 || continue
+        if "$p" -c 'import gguf, numpy' >/dev/null 2>&1; then
+            command -v "$p"
+            return 0
+        fi
+    done
+    return 1
+}
+
+PY=$(find_python) || {
+    echo "gufo-dflash2-fix: no Python with the 'gguf' and 'numpy' packages found." >&2
+    echo "Point GUFO_DFLASH2_PY at one, e.g. the Unsloth Studio venv:" >&2
+    echo "  GUFO_DFLASH2_PY=$HOME/.unsloth/studio/unsloth_studio/bin/python3 gufo-dflash2-fix ..." >&2
+    exit 1
+}
+
+exec "$PY" - "$@" <<'PYEOF'
+import argparse
+import gc
+import os
+import re
+import stat
+import sys
+import time
+from pathlib import Path
+
+SPLIT_RE = re.compile(r"^(?P<stem>.+)-(?P<no>\d{5})-of-(?P<count>\d{5})\.gguf$")
+DEFAULT_TENSORS = ("token_embd.weight", "output.weight")
+
+
+def die(message, code=1):
+    print(f"gufo-dflash2-fix: {message}", file=sys.stderr)
+    raise SystemExit(code)
+
+
+def human(n):
+    n = float(n)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if abs(n) < 1024.0 or unit == "TiB":
+            return f"{n:.2f} {unit}"
+        n /= 1024.0
+
+
+def parse_args():
+    ap = argparse.ArgumentParser(
+        prog="gufo-dflash2-fix",
+        description=(
+            "Rewrite a GGUF's token embedding and output head to Q8_0 so gufo's "
+            "DFlash2 loader accepts it. All other tensors and metadata are copied "
+            "unchanged."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "examples:\n"
+            "  gufo-dflash2-fix --check model-00001-of-00002.gguf\n"
+            "  gufo-dflash2-fix --in-place model-00001-of-00002.gguf\n"
+            "  gufo-dflash2-fix -o /models/fixed model-00001-of-00002.gguf\n"
+            "  gufo-dflash2-fix -o fixed.gguf single.gguf\n"
+        ),
+    )
+    ap.add_argument("model", help="GGUF to convert (the first shard for split models)")
+    ap.add_argument(
+        "-o", "--out",
+        help="output file, or output directory when it exists/ends with '/'. "
+             "For split models the default is a sibling '<dir>-dflash2' directory "
+             "with the other shards hard-linked in.",
+    )
+    ap.add_argument(
+        "--in-place", action="store_true",
+        help="atomically replace the input file. Safe: it is written to a temp "
+             "file, verified, then renamed over the original. Other split shards "
+             "are left untouched.",
+    )
+    ap.add_argument(
+        "--check", action="store_true",
+        help="report DFlash2 compatibility and exit (0 = ready, 2 = needs conversion)",
+    )
+    ap.add_argument(
+        "--tensors", default=",".join(DEFAULT_TENSORS),
+        help="comma-separated tensor names to convert (default: %(default)s)",
+    )
+    ap.add_argument(
+        "--quant", default="Q8_0",
+        help="target quant type for the selected tensors (default: %(default)s)",
+    )
+    ap.add_argument("-f", "--force", action="store_true", help="overwrite existing output files")
+    ap.add_argument("--chunk-mb", type=int, default=256,
+                    help="dequantize/quantize buffer size in MiB (default: %(default)s)")
+    ap.add_argument("-q", "--quiet", action="store_true")
+    return ap.parse_args()
+
+
+def main():
+    args = parse_args()
+
+    try:
+        import gguf
+        import numpy as np
+        from gguf.quants import dequantize, quantize
+    except ImportError as exc:  # pragma: no cover - handled by the wrapper
+        die(f"missing Python dependency ({exc}); need gguf + numpy")
+
+    src = Path(args.model).expanduser()
+    if not src.is_file():
+        die(f"no such file: {src}")
+    src = src.resolve()
+
+    targets = [t.strip() for t in args.tensors.split(",") if t.strip()]
+    if not targets:
+        die("--tensors selected nothing")
+    try:
+        target_type = gguf.GGMLQuantizationType[args.quant]
+    except KeyError:
+        die(f"unknown quant type {args.quant!r}")
+
+    log = (lambda *a, **k: None) if args.quiet else (lambda *a, **k: print(*a, **k, flush=True))
+
+    split = SPLIT_RE.match(src.name)
+    shard_no = int(split.group("no")) if split else 1
+    shard_count = int(split.group("count")) if split else 1
+
+    t0 = time.time()
+    log(f"reading {src}")
+    reader = gguf.GGUFReader(src)
+    by_name = {t.name: t for t in reader.tensors}
+    arch = reader.fields["general.architecture"].contents()
+
+    missing = [n for n in targets if n not in by_name]
+    if missing and not args.check:
+        die("model has no tensor(s): " + ", ".join(missing) +
+            " (tied-embedding models have no output.head; DFlash2 needs both)")
+    if missing:
+        for n in missing:
+            log(f"  {n}: MISSING")
+    for n in targets:
+        if n in by_name:
+            log(f"  {n}: {by_name[n].tensor_type.name}")
+
+    ready = not missing and all(by_name[n].tensor_type == target_type for n in targets)
+    if args.check:
+        log(f"model: {src}")
+        log(f"architecture: {arch}  split: {shard_no}/{shard_count}  tensors here: {len(reader.tensors)}")
+        log("verdict: DFlash2-ready" if ready else
+            f"verdict: needs conversion to {args.quant} (run without --check)")
+        return 0 if ready else 2
+
+    if split and shard_no != 1:
+        die(f"{src.name} is shard {shard_no}; run the converter on the "
+            f"*-00001-of-{shard_count:05d}.gguf shard")
+
+    if args.in_place:
+        final = src
+        tmp = src.with_name(f".{src.name}.dflash2-{os.getpid()}.tmp")
+    else:
+        if ready and not args.force:
+            print(f"gufo-dflash2-fix: {src.name} is already DFlash2-ready; nothing to do")
+            return 0
+
+        out_arg = args.out
+        if out_arg:
+            out = Path(out_arg).expanduser()
+            out_is_dir = out.is_dir() or out_arg.endswith(os.sep)
+            if out_is_dir:
+                out.mkdir(parents=True, exist_ok=True)
+                final = out / src.name
+            else:
+                out.parent.mkdir(parents=True, exist_ok=True)
+                final = out
+        elif split:
+            parent = src.parent
+            suffix = "-rebuilt" if parent.name.endswith("-dflash2") else "-dflash2"
+            out = parent.with_name(parent.name + suffix)
+            out.mkdir(parents=True, exist_ok=True)
+            final = out / src.name
+        else:
+            final = src.with_name(src.stem + "-dflash2.gguf")
+
+        if final.exists() and not args.force:
+            die(f"output exists: {final} (use --force to overwrite)")
+        tmp = final.with_name(f".{final.name}.dflash2-{os.getpid()}.tmp")
+
+    if final == src and not args.in_place:
+        die("refusing to overwrite the input without --in-place")
+    if tmp.exists():
+        tmp.unlink()
+
+    # ------------------------------------------------------------------ metadata
+    alignment = None
+    if "general.alignment" in reader.fields:
+        alignment = int(reader.fields["general.alignment"].contents())
+
+    writer = gguf.GGUFWriter(str(tmp), arch=arch, use_temp_file=False)
+    if alignment is not None:
+        writer.data_alignment = alignment
+
+    copied_fields = 0
+    for key, field in reader.fields.items():
+        if key.startswith("GGUF.") or key == "general.architecture":
+            continue
+        vtype = field.types[0]
+        sub_type = field.types[1] if vtype == gguf.GGUFValueType.ARRAY else None
+        writer.add_key_value(key, field.contents(), vtype, sub_type=sub_type)
+        copied_fields += 1
+
+    log(f"metadata: {copied_fields} fields, arch={arch}, "
+        f"alignment={alignment if alignment is not None else 32}, "
+        f"split={shard_no}/{shard_count}")
+
+    # ------------------------------------------------------------------- tensors
+    def convert_tensor(t):
+        data = t.data
+        if data.ndim != 2:
+            die(f"{t.name}: only 2-D tensors can be converted (shape {list(t.shape)})")
+        rows, row_bytes = data.shape
+        src_block, src_size = gguf.GGML_QUANT_SIZES[t.tensor_type]
+        row_elems = row_bytes * src_block // src_size
+        dst_block, dst_size = gguf.GGML_QUANT_SIZES[target_type]
+        if row_elems % dst_block != 0:
+            die(f"{t.name}: row width {row_elems} is not a multiple of "
+                f"{target_type.name} block size {dst_block}")
+        dst_row_bytes = row_elems // dst_block * dst_size
+        rows_per_chunk = max(1, (args.chunk_mb * 1024 * 1024) // (row_elems * 4))
+        chunks = []
+        for start in range(0, rows, rows_per_chunk):
+            raw = np.asarray(data[start:start + rows_per_chunk])
+            f32 = dequantize(raw, t.tensor_type)
+            q = quantize(f32, target_type)
+            if q.shape != (min(rows_per_chunk, rows - start), dst_row_bytes):
+                die(f"{t.name}: quantizer returned unexpected shape {q.shape}")
+            chunks.append(np.ascontiguousarray(q))
+            del raw, f32, q
+        if len(chunks) == 1:
+            return chunks[0]
+        out = np.concatenate(chunks, axis=0)
+        del chunks
+        return out
+
+    converted = []
+    total = len(reader.tensors)
+    for i, t in enumerate(reader.tensors, 1):
+        if t.name in targets and t.tensor_type != target_type:
+            log(f"[{i}/{total}] converting {t.name}: {t.tensor_type.name} -> "
+                f"{target_type.name} (shape {[int(x) for x in t.shape]})")
+            q = convert_tensor(t)
+            writer.add_tensor(t.name, q, raw_dtype=target_type)
+            del q
+            converted.append(t.name)
+        else:
+            writer.add_tensor(t.name, t.data, raw_dtype=t.tensor_type)
+        if i % 100 == 0:
+            log(f"[{i}/{total}] queued ({time.time() - t0:.0f}s)")
+
+    if not converted:
+        print(f"gufo-dflash2-fix: {src.name} already has the target tensor types; nothing to do")
+        writer.close()
+        tmp.unlink(missing_ok=True)
+        return 0
+
+    log(f"writing {human(sum(t.n_bytes for t in reader.tensors))} of tensor data "
+        f"-> {tmp} (this is the long part)")
+    keep_tmp = False
+    try:
+        writer.write_header_to_file()
+        writer.write_kv_data_to_file()
+        writer.write_tensors_to_file()
+        writer.close()
+        del writer
+        gc.collect()
+
+        # --------------------------------------------------------------- verify
+        log("verifying output header...")
+        check = gguf.GGUFReader(tmp)
+        if len(check.tensors) != total:
+            die(f"verification failed: {len(check.tensors)} tensors written, expected {total}")
+        got = {t.name: t.tensor_type for t in check.tensors}
+        for name, src_type in ((t.name, t.tensor_type) for t in reader.tensors):
+            want = target_type if name in converted else src_type
+            if got.get(name) != want:
+                die(f"verification failed: {name} is {got.get(name)}, expected {want}")
+        src_keys = {k for k in reader.fields if not k.startswith("GGUF.")}
+        out_keys = {k for k in check.fields if not k.startswith("GGUF.")}
+        if src_keys != out_keys:
+            die(f"verification failed: metadata keys changed "
+                f"(missing {sorted(src_keys - out_keys)}, extra {sorted(out_keys - src_keys)})")
+        for name in converted:
+            log(f"  {name}: {got[name].name}")
+        del check
+        gc.collect()
+
+        size = tmp.stat().st_size
+        if args.in_place:
+            mode = stat.S_IMODE(src.stat().st_mode)
+            os.chmod(tmp, mode)
+        keep_tmp = True
+        os.replace(tmp, final)
+    finally:
+        try:
+            writer.close()
+        except Exception:
+            pass
+        if not keep_tmp and tmp.exists():
+            tmp.unlink()
+    log(f"wrote {final} ({human(size)}) in {time.time() - t0:.0f}s")
+
+    # ------------------------------------------------------- split-set assembly
+    if split and final.parent != src.parent:
+        stem = split.group("stem")
+        linked = 0
+        for i in range(1, shard_count + 1):
+            if i == shard_no:
+                continue
+            name = f"{stem}-{i:05d}-of-{shard_count:05d}.gguf"
+            part_src = src.parent / name
+            part_dst = final.parent / name
+            if not part_src.exists():
+                print(f"gufo-dflash2-fix: warning: shard missing: {part_src}", file=sys.stderr)
+                continue
+            if part_dst.exists():
+                if not args.force:
+                    die(f"output exists: {part_dst} (use --force to overwrite)")
+                part_dst.unlink()
+            try:
+                os.link(part_src, part_dst)
+                how = "hard-linked"
+            except OSError:
+                os.symlink(part_src, part_dst)
+                how = "linked"
+            log(f"{how} shard {i}/{shard_count}: {part_dst.name}")
+            linked += 1
+        if linked:
+            log("other shards linked; copy the mmproj / DFlash2 drafter beside the "
+                "model if you serve this directory directly")
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+PYEOF
