@@ -123,9 +123,10 @@ registry_stamp() {
             [ -e "$c" ] || continue
             s="$s$(stat -c %Y "$c" 2>/dev/null)"
             # HF caches used by Unsloth Studio: a newly downloaded model lands
-            # in <repo>/snapshots/<rev> (or hub/<repo>/snapshots/<rev>), which
-            # does not touch the repo dir's mtime, so watch those too.
-            for d in "$c"/snapshots/* "$c"/*/snapshots/*; do
+            # in <repo>/snapshots/<rev>[/<quant>] (or hub/<repo>/snapshots/...),
+            # which does not touch the repo dir's mtime, so watch those too.
+            for d in "$c"/snapshots/* "$c"/*/snapshots/* \
+                     "$c"/snapshots/*/* "$c"/*/snapshots/*/*; do
                 [ -d "$d" ] && s="$s$(stat -c %Y "$d" 2>/dev/null)"
             done
         done
