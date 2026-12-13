@@ -13,10 +13,12 @@
 
 set -ouex pipefail
 
+## ptyxis is GNOME's default terminal; the Hyprland desktop uses foot, and no
+## installed package requires ptyxis, so it goes with the GNOME stack.
 PKGS="gnome-shell gnome-session gnome-session-wayland-session gnome-session-x11-session \
       mutter gnome-settings-daemon gnome-control-center gnome-backgrounds \
       gnome-user-docs gnome-shell-extension-gsconnect gnome-shell-extension-user-theme \
-      gnome-keyring"
+      gnome-keyring ptyxis"
 
 INSTALLED=""
 for p in $PKGS; do

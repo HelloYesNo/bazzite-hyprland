@@ -97,18 +97,20 @@ install -m0644 "$EX"/gufo-agents-status.service "$EX"/gufo-agents-status.timer \
 
 ### 5. Bazzite keybinding fixes (skel bindings.lua)
 ## omasnap needs Qt 6.12 (Fedora 45 ships 6.8), so screenshots use hyprshot;
-## folio (Omarchy's file manager) has no Fedora build, so Nautilus is shipped
-## (hyprland-install.sh) and rebound. Appended to the end of the skel copy --
-## the file is otherwise all comments, so upstream updates stay clean.
+## Folio (Omarchy's file manager) is built from source by folio-install.sh and
+## rebound here. Appended to the end of the skel copy -- the file is otherwise
+## all comments, so upstream updates stay clean.
 cat >> /etc/skel/.config/hypr/bindings.lua <<'EOF'
 
 -- === Bazzite-local fixes ===
 -- omasnap needs Qt 6.12 (Fedora 45 ships 6.8), so capture with hyprshot.
-o.rebind("PRINT", "Screenshot (active window)", "hyprshot -m active")
-o.rebind("SUPER + CTRL + ALT + C", "Screenshot (active window)", "hyprshot -m active")
--- folio has no Fedora build; Nautilus is installed.
-o.rebind("SUPER + SHIFT + F", "File manager", "nautilus")
-o.rebind("SUPER + ALT + SHIFT + F", "File manager (current folder)", "nautilus")
+o.rebind("PRINT", "Screenshot (active window)", "hyprshot -m window -m active")
+o.rebind("SUPER + CTRL + ALT + C", "Screenshot (active window)", "hyprshot -m window -m active")
+-- Folio is built from source (folio-install.sh). { launch = ... } runs it under
+-- uwsm-app. folio takes an optional PATH, but no cwd helper is wired, so both
+-- open Folio's default (Home) -- same as the Nautilus fallback they replace.
+o.rebind("SUPER + SHIFT + F", "File manager", { launch = "folio" })
+o.rebind("SUPER + ALT + SHIFT + F", "File manager (current folder)", { launch = "folio" })
 EOF
 
 ### 6. Bar edge-to-edge (right margin)

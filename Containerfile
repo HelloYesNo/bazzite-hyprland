@@ -68,6 +68,17 @@ RUN --mount=type=bind,from=ctx,source=/quickshell-install.sh,target=/tmp/quicksh
     --mount=type=tmpfs,dst=/tmp \
     bash /tmp/quickshell-install.sh
 
+### Folio -- Omarchy's file manager, built from source
+## Folio (github.com/omacom/folio) is Omarchy's default file manager but has no
+## Fedora package or flatpak (Arch-only via omarchy-pkgs), so the image stood in
+## with Nautilus. Build it from the upstream release so the file-manager keys
+## open Folio. See build_files/folio-install.sh for the deps and the zlib-ng
+## compat detail. Runs standalone; desktop-extras.sh rebinds the keys to it.
+RUN --mount=type=bind,from=ctx,source=/folio-install.sh,target=/tmp/folio-install.sh \
+    --mount=type=cache,dst=/var/cache \
+    --mount=type=tmpfs,dst=/tmp \
+    bash /tmp/folio-install.sh
+
 ### Make Hyprland the default Desktop Mode session (not GNOME)
 ## Bazzite's own machinery defaults non-kinoite bases to gnome.desktop, both in
 ## the SDDM autologin file and when switching from Game Mode to Desktop Mode.
