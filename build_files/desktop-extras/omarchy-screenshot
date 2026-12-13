@@ -14,15 +14,27 @@
 ###
 ### Dir conventions match omasnap: OMASNAP_SCREENSHOT_DIR wins, then the legacy
 ### OMARCHY_SCREENSHOT_DIR, then ~/Pictures/Screenshots.
+###
+### Mode: smart (default), region, windows, fullscreen -- same positional
+### interface as the vendored omarchy-capture-screenshot, which delegates here.
+### copy/save flags are accepted and ignored: this helper always saves and
+### copies.
 
 set -euo pipefail
+
+mode=smart
+for arg in "$@"; do
+    case $arg in
+        smart|region|windows|fullscreen) mode=$arg ;;
+    esac
+done
 
 screenshot_dir=${OMASNAP_SCREENSHOT_DIR:-${OMARCHY_SCREENSHOT_DIR:-$HOME/Pictures/Screenshots}}
 mkdir -p "$screenshot_dir"
 
 ## Cancel (Escape in the picker) exits 1 -- treat it as "do nothing", silently,
 ## like omasnap. The picker cleans up its own screen freeze via an EXIT trap.
-if ! geometry=$(omarchy-capture-region smart); then
+if ! geometry=$(omarchy-capture-region "$mode"); then
     exit 0
 fi
 [[ -n $geometry ]] || exit 0

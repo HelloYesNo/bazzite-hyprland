@@ -142,7 +142,35 @@ else
     echo "note: Bar.qml right-margin line not found; bar keeps the upstream margin" >&2
 fi
 
-### 7. Existing accounts
+### 7. Capture-menu screenshot button
+## The vendored omarchy-capture-screenshot execs omasnap, which needs Qt 6.12
+## (Fedora 45 ships 6.8), so the menu's Screenshot entry would do nothing.
+## Replace it with a delegating wrapper around the omarchy-screenshot helper,
+## keeping the omarchy: metadata header so omarchy's help stays accurate.
+## Guarded: omarchy-install.sh re-vendors the tree before this runs, so the
+## upstream script is always what gets patched; anything else is reported.
+CS=/usr/share/omarchy/bin/omarchy-capture-screenshot
+if [[ -f $CS ]] && grep -q 'exec omasnap' "$CS"; then
+    cat > "$CS" <<'WRAP'
+#!/bin/bash
+# omarchy:summary=Take a screenshot
+# omarchy:group=capture
+# omarchy:args=[smart|region|windows|fullscreen] [copy|save]
+# omarchy:examples=omarchy screenshot | omarchy capture screenshot region
+# omarchy:aliases=omarchy screenshot
+#
+# Bazzite-local: upstream execs omasnap, which needs Qt 6.12 (Fedora 45 ships
+# 6.8). The omarchy-screenshot helper reproduces the flow with the same region
+# picker screen recording uses; copy/save both always happen.
+exec omarchy-screenshot "$@"
+WRAP
+    chmod 0755 "$CS"
+    echo "omarchy-capture-screenshot -> omarchy-screenshot (omasnap unavailable)"
+else
+    echo "note: $CS missing or already patched; capture menu keeps upstream script" >&2
+fi
+
+### 8. Existing accounts
 ## /etc/skel only covers accounts created later. An existing account gets the
 ## same stack by copying once:
 ##   mkdir -p ~/.config/omarchy/bar/modules
@@ -164,4 +192,5 @@ fi
 
 echo "Installed desktop extras: bar widgets (local-ai store, resources), gufo-store"
 echo "model store + llm-hold, gufo-models tooling, agents-status timer units,"
-echo "omarchy-screenshot helper, and Bazzite keybinding fixes in skel"
+echo "omarchy-screenshot helper + capture-menu wiring, and Bazzite keybinding"
+echo "fixes in skel"
