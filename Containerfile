@@ -79,6 +79,19 @@ RUN --mount=type=bind,from=ctx,source=/folio-install.sh,target=/tmp/folio-instal
     --mount=type=tmpfs,dst=/tmp \
     bash /tmp/folio-install.sh
 
+### Omarchy's companion apps, built from source
+## omacut / omaview / omawrite / omarchy-screensaver / omarchy-task-manager ship
+## only as Arch PKGBUILDs (omarchy-pkgs), with no Fedora package or flatpak, so
+## the vendored Omarchy config's bindings, window rules and menu entries point at
+## binaries that do not exist. build_files/omarchy-apps.sh builds each from
+## upstream so those references resolve. omafeed is skipped (broken upstream
+## archive + heavy webkitgtk). Runs standalone; the config already references the
+## apps, so no keybinding rebind is needed here.
+RUN --mount=type=bind,from=ctx,source=/omarchy-apps.sh,target=/tmp/omarchy-apps.sh \
+    --mount=type=cache,dst=/var/cache \
+    --mount=type=tmpfs,dst=/tmp \
+    bash /tmp/omarchy-apps.sh
+
 ### Make Hyprland the default Desktop Mode session (not GNOME)
 ## Bazzite's own machinery defaults non-kinoite bases to gnome.desktop, both in
 ## the SDDM autologin file and when switching from Game Mode to Desktop Mode.
