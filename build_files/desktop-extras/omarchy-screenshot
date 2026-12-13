@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+### Omarchy's screenshot flow, without omasnap.
+###
+### omasnap needs Qt 6.12 and Fedora 45 ships 6.8, so upstream's
+### omarchy-capture-screenshot (which just execs omasnap) cannot run here. This
+### reproduces its user-visible behavior with the same picker screen recording
+### already uses:
+###
+###   1. omarchy-capture-region smart -- freezes the screen, lets you drag a
+###      region (a bare click snaps to the window/monitor under the cursor),
+###      prints "X,Y WxH"; Escape/cancel exits 1.
+###   2. grim captures that geometry.
+###   3. Save to the screenshot dir, copy the PNG to the clipboard, notify.
+###
+### Dir conventions match omasnap: OMASNAP_SCREENSHOT_DIR wins, then the legacy
+### OMARCHY_SCREENSHOT_DIR, then ~/Pictures/Screenshots.
+
+set -euo pipefail
+
+screenshot_dir=${OMASNAP_SCREENSHOT_DIR:-${OMARCHY_SCREENSHOT_DIR:-$HOME/Pictures/Screenshots}}
+mkdir -p "$screenshot_dir"
+
+## Cancel (Escape in the picker) exits 1 -- treat it as "do nothing", silently,
+## like omasnap. The picker cleans up its own screen freeze via an EXIT trap.
+if ! geometry=$(omarchy-capture-region smart); then
+    exit 0
+fi
+[[ -n $geometry ]] || exit 0
+
+file="$screenshot_dir/screenshot-$(date +%Y-%m-%d_%H-%M-%S).png"
+n=1
+while [[ -e $file ]]; do
+    file="$screenshot_dir/screenshot-$(date +%Y-%m-%d_%H-%M-%S)-$n.png"
+    n=$((n + 1))
+done
+
+if ! grim -g "$geometry" "$file"; then
+    notify-send -u critical "Screenshot failed" \
+        "grim could not capture $geometry"
+    exit 1
+fi
+
+wl-copy -t image/png < "$file"
+
+if [[ $file == "$HOME"/* ]]; then
+    dest="~/${file#"$HOME"/}"
+else
+    dest=$file
+fi
+notify-send "Screenshot captured" "Saved to $dest and copied to clipboard"

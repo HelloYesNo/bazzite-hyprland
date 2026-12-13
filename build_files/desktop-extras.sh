@@ -25,6 +25,9 @@ EX=/tmp/desktop-extras
 ## for a build and have the local model back when the command finishes.
 ## gufo-agents-status: keeps the Omarchy agents-panel status file in step with
 ## the gufo units so the panel lists the local model without omarchy-local-ai.
+## omarchy-screenshot: Omarchy's screenshot flow without omasnap (needs Qt 6.12,
+## Fedora 45 ships 6.8): omarchy-capture-region smart picker -> grim -> save +
+## clipboard + notification; honors OMASNAP_SCREENSHOT_DIR / OMARCHY_SCREENSHOT_DIR.
 install -m0755 "$EX"/sys-resources \
                "$EX"/gufo-models \
                "$EX"/gufo-models-menu \
@@ -32,6 +35,7 @@ install -m0755 "$EX"/sys-resources \
                "$EX"/gufo-dflash2-fix \
                "$EX"/llm-hold \
                "$EX"/gufo-agents-status \
+               "$EX"/omarchy-screenshot \
                /usr/bin/
 
 ### 2. Bar widget modules (custom QML, type: "qml" in shell.json)
@@ -96,16 +100,25 @@ install -m0644 "$EX"/gufo-agents-status.service "$EX"/gufo-agents-status.timer \
     /etc/skel/.config/systemd/user/
 
 ### 5. Bazzite keybinding fixes (skel bindings.lua)
-## omasnap needs Qt 6.12 (Fedora 45 ships 6.8), so screenshots use hyprshot;
+## omasnap needs Qt 6.12 (Fedora 45 ships 6.8), so screenshots go through the
+## omarchy-screenshot helper (region picker + grim + clipboard) installed above;
 ## Folio (Omarchy's file manager) is built from source by folio-install.sh and
-## rebound here. Appended to the end of the skel copy -- the file is otherwise
-## all comments, so upstream updates stay clean.
+## rebound here; omawrite's upstream binding sits inside the disabled
+## preinstalled-apps gate, so it is rebound here too. Appended to the end of the
+## skel copy -- the file is otherwise all comments, so upstream updates stay clean.
 cat >> /etc/skel/.config/hypr/bindings.lua <<'EOF'
 
 -- === Bazzite-local fixes ===
--- omasnap needs Qt 6.12 (Fedora 45 ships 6.8), so capture with hyprshot.
-o.rebind("PRINT", "Screenshot (active window)", "hyprshot -m window -m active")
-o.rebind("SUPER + CTRL + ALT + C", "Screenshot (active window)", "hyprshot -m window -m active")
+-- omasnap needs Qt 6.12 (Fedora 45 ships 6.8), so capture with the
+-- omarchy-screenshot helper: omarchy-capture-region smart picker -> grim ->
+-- ~/Pictures/Screenshots + clipboard (OMASNAP_SCREENSHOT_DIR overrides).
+-- Escape in the picker cancels silently.
+o.rebind("PRINT", "Screenshot (region picker)", "omarchy-screenshot")
+o.rebind("SUPER + CTRL + ALT + C", "Screenshot (region picker)", "omarchy-screenshot")
+-- omawrite is built from source (omarchy-apps.sh), but its upstream binding is
+-- inside the disabled preinstalled-apps gate (omarchy_preinstalled_bindings =
+-- false), so bind it explicitly. { launch = ... } runs it under uwsm-app.
+o.rebind("SUPER + SHIFT + W", "Omawrite", { launch = "omawrite" })
 -- Folio is built from source (folio-install.sh). { launch = ... } runs it under
 -- uwsm-app. folio takes an optional PATH, but no cwd helper is wired, so both
 -- open Folio's default (Home) -- same as the Nautilus fallback they replace.
@@ -138,6 +151,11 @@ fi
 ##      ~/.config/systemd/user/
 ##   systemctl --user daemon-reload
 ##   systemctl --user enable --now gufo-agents-status.timer
+## and copy the skel hypr bindings (~/.config/hypr/bindings.lua is a full copy;
+## replacing it drops the old hyprshot screenshot rebinds for the new
+## omarchy-screenshot ones -- if you edited yours, swap the appended
+## "Bazzite-local fixes" block for the skel copy's instead):
+##   cp /etc/skel/.config/hypr/bindings.lua ~/.config/hypr/bindings.lua
 ## and add {"id":"local-ai","type":"qml"} + {"id":"resources","type":"qml"} to
 ## ~/.config/omarchy/shell.json (centerEnd after omarchy.agents, right after
 ## omarchy.tray), then restart the shell (kill the quickshell process; the
@@ -145,5 +163,5 @@ fi
 ## are already on PATH for every account.
 
 echo "Installed desktop extras: bar widgets (local-ai store, resources), gufo-store"
-echo "model store + llm-hold, gufo-models tooling, agents-status timer units, and"
-echo "Bazzite keybinding fixes in skel"
+echo "model store + llm-hold, gufo-models tooling, agents-status timer units,"
+echo "omarchy-screenshot helper, and Bazzite keybinding fixes in skel"

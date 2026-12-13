@@ -11,10 +11,12 @@
 #   omacut    C++/Qt Quick video trimmer   (CMake)
 #   omaview   C++/Qt Quick picture viewer  (CMake; also needs wayland-protocols)
 #   omawrite  C++/Qt Quick markdown editor (CMake)
+#   plain     C++/Qt Quick config-file editor (CMake; Omarchy's default editor,
+#             what SUPER + SHIFT + N launches)
 #   omarchy-screensaver  Rust Wayland screensaver (cargo)
 #   omarchy-task-manager CMake + Rust task manager (release tarball)
 #
-# The Qt trio use the same CMake/Qt toolchain Folio uses (folio-install.sh), so
+# The Qt apps use the same CMake/Qt toolchain Folio uses (folio-install.sh), so
 # the build deps mirror that script plus qt6-qtmultimedia for the media apps.
 #
 # omafeed (RSS reader) is deliberately NOT built: its v0.3.1 source archive is
@@ -32,6 +34,7 @@ set -ouex pipefail
 OMACUT_REF=${OMACUT_REF:-v0.8.4}
 OMAVIEW_REF=${OMAVIEW_REF:-v0.1.2}
 OMAWRITE_REF=${OMAWRITE_REF:-v0.7.9}
+PLAIN_REF=${PLAIN_REF:-v0.4.2}
 OMASCREENSAVER_REF=${OMASCREENSAVER_REF:-v1.3.1}
 OMATASKMANAGER_REF=${OMATASKMANAGER_REF:-v0.1.1}
 
@@ -86,10 +89,12 @@ build_qt_app() {
     rm -rf "$WORK/$name"
 }
 
-## omacut + omawrite keep their icon/desktop under pkgbuild/; omaview under share/.
+## omacut, omawrite and plain keep their icon/desktop under pkgbuild/; omaview
+## under share/.
 build_qt_app omacut   "$OMACUT_REF"   pkgbuild
 build_qt_app omaview  "$OMAVIEW_REF"  share
 build_qt_app omawrite "$OMAWRITE_REF" pkgbuild fonts/OFL.txt
+build_qt_app plain    "$PLAIN_REF"    pkgbuild
 
 ### ---- omarchy-screensaver (Rust) -----------------------------------------
 ## omarchy-launch-screensaver (vendored in the Omarchy config) execs
@@ -129,11 +134,12 @@ command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q
 command -v gtk-update-icon-cache   >/dev/null 2>&1 && gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
 
 ### Sanity: each binary must exist and be executable
-for bin in /usr/bin/omacut /usr/bin/omaview /usr/bin/omawrite \
+for bin in /usr/bin/omacut /usr/bin/omaview /usr/bin/omawrite /usr/bin/plain \
            /usr/lib/omarchy-screensaver/omarchy-screensaver \
            /usr/bin/omarchy-task-manager; do
     test -x "$bin" || { echo "!! missing $bin"; exit 1; }
 done
 echo '=== Omarchy apps installed ==='
-ls -la /usr/bin/omacut /usr/bin/omaview /usr/bin/omawrite /usr/bin/omarchy-task-manager \
+ls -la /usr/bin/omacut /usr/bin/omaview /usr/bin/omawrite /usr/bin/plain \
+       /usr/bin/omarchy-task-manager \
        /usr/lib/omarchy-screensaver/omarchy-screensaver 2>/dev/null

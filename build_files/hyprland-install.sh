@@ -16,7 +16,7 @@
 #                              hyprwire 0.3.1, hyprland-guiutils, hyprlock,
 #                              hypridle, hyprpaper, hyprshutdown
 #   pm4rcin/Hyprland           xdg-desktop-portal-hyprland 1.5.0, hyprpicker,
-#                              hyprsunset, hyprpolkitagent, hyprshot,
+#                              hyprsunset, hyprpolkitagent,
 #                              hyprland-plugins
 #   che/nerd-fonts             nerd-fonts (symbols-only; the bar/menu glyphs)
 #
@@ -48,7 +48,7 @@ dnf5 install -y --setopt=install_weak_deps=False \
     hyprlock hypridle hyprpaper hyprsunset hyprpicker
 
 dnf5 install -y --setopt=install_weak_deps=False \
-    hyprpolkitagent hyprshot \
+    hyprpolkitagent \
     hyprland-plugins \
     xdg-desktop-portal-hyprland
 
@@ -69,6 +69,12 @@ dnf5 install -y --setopt=install_weak_deps=False \
 ## default), built from source by folio-install.sh; Nautilus is not shipped.
 dnf5 install -y --setopt=install_weak_deps=False \
     wf-recorder
+
+### OCR (omarchy-capture-text: SUPER + CTRL + PRINT reads text off a region)
+## The vendored helper pipes grim's output through tesseract; the English
+## trained data ships as a separate package on Fedora.
+dnf5 install -y --setopt=install_weak_deps=False \
+    tesseract tesseract-langpack-eng
 
 ### Disable the COPRs again, so they do not stay enabled on the final image
 for copr in \
