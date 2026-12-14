@@ -119,6 +119,17 @@ RUN --mount=type=bind,from=ctx,source=/omarchy-install.sh,target=/tmp/omarchy-in
     --mount=type=tmpfs,dst=/tmp \
     bash /tmp/omarchy-install.sh
 
+### Theme wallpapers + Omarchy icon font
+## Omarchy's tarball ships theme colours but not wallpapers -- those ship as the
+## separate omarchy-themes-backgrounds package, and omarchy-install.sh strips the
+## (empty) backgrounds. Vendor the stills into every theme's backgrounds/ and
+## register the omarchy icon font (the bar's Omarchy mark + bg-generate fallback).
+## Without this, switching themes shows no wallpaper. See
+## build_files/omarchy-theme-assets.sh.
+RUN --mount=type=bind,from=ctx,source=/omarchy-theme-assets.sh,target=/tmp/omarchy-theme-assets.sh \
+    --mount=type=tmpfs,dst=/tmp \
+    bash /tmp/omarchy-theme-assets.sh
+
 ### Omarchy on Bazzite: pkg bridges, menu dispositions, guard patch, re-vendor
 ## Finishes the Omarchy port: replaces the Arch package helpers with rpm-ostree/
 ## flatpak bridges, rewrites the menu (hide Arch-only entries, point actions at
