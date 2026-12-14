@@ -1,0 +1,164 @@
+#!/bin/bash
+
+# omarchy:summary=Update Omarchy and system packages
+# omarchy:alias=omarchy up
+# omarchy:args=[-y]
+# omarchy:examples=omarchy update | omarchy update -y
+# omarchy:requires-sudo=true
+
+# Bazzite bridge: the system upgrade is rpm-ostree (staged, rebooted into on
+# request) plus flatpak; the Arch-only steps (snapshot, pacman cache prune,
+# dev checkout, keyring, AUR, boot verification) are dropped. The log re-exec,
+# update lock, confirmation, migrations, hooks and mise steps are kept as they
+# are upstream.
+
+set -e
+
+update_stay_awake_stopped=0
+sudo_keepalive_pid=""
+
+# Ask for the password once, then keep sudo's timestamp fresh so long package
+# downloads, migrations, hooks, and mise never outlast it and prompt again.
+# Authorize by running a command rather than sudo -v: under the default
+# verifypw=all, -v prompts even when passwordless sudo is enabled.
+authorize_update() {
+  sudo true || return 1
+
+  local update_pid=$$
+  (
+    [[ -z ${OMARCHY_UPDATE_LOCK_FD:-} ]] || exec {OMARCHY_UPDATE_LOCK_FD}>&-
+    sleep_pid=""
+    trap - EXIT HUP INT
+    trap '[[ -z $sleep_pid ]] || kill "$sleep_pid" 2>/dev/null; exit 0' TERM
+    while :; do
+      sleep 60 &
+      sleep_pid=$!
+      wait "$sleep_pid"
+      kill -0 "$update_pid" 2>/dev/null || exit 0
+      sudo -n true 2>/dev/null || exit 0
+    done
+  ) &
+  sudo_keepalive_pid=$!
+}
+
+end_update_authorization() {
+  if [[ -n $sudo_keepalive_pid ]]; then
+    kill "$sudo_keepalive_pid" 2>/dev/null || true
+    wait "$sudo_keepalive_pid" 2>/dev/null || true
+    sudo_keepalive_pid=""
+  fi
+}
+
+cleanup_update() {
+  local status=$?
+  trap - EXIT HUP INT TERM
+  end_update_authorization
+  if (( update_stay_awake_stopped == 0 )); then
+    omarchy-update-stay-awake stop || status=1
+  fi
+  exit "$status"
+}
+
+if [[ -z ${OMARCHY_UPDATE_LOGGED:-} ]]; then
+  # Keep an untrapped shell as the PTY session leader. If script disappears,
+  # its hangup must reach the foreground prompt, not wait on our signal traps.
+  # script uses SHELL to interpret this Bash command; restore the caller's
+  # value inside it so hooks and package builds keep their original environment.
+  if [[ ${SHELL@a} == *x* ]]; then
+    printf -v script_command 'export SHELL=%q; ' "$SHELL"
+  else
+    script_command='unset SHELL; '
+  fi
+  script_command+="$(printf '%q ' "$0" "$@"); exit \$?"
+  exec env OMARCHY_UPDATE_LOGGED=1 SHELL=/usr/bin/bash script -qefc "$script_command" "/tmp/omarchy-update.log"
+fi
+
+if ! omarchy-update-lock held; then
+  exec omarchy-update-lock run "$0" "$@"
+fi
+
+trap 'echo ""; echo -e "\033[0;31m$(omarchy-i18n update.failed)\n\n$(omarchy-i18n update.failedReview)\n\n$(omarchy-i18n update.failedHelp https://omarchy.org/discord)\033[0m"' ERR
+trap cleanup_update EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+omarchy-update-requires-free-space
+
+# -y skips the start confirmation and, unless the caller set
+# OMARCHY_UPDATE_UNATTENDED itself, suppresses Omarchy confirmation prompts;
+# sudo authorization is still required. Interactive review steps report and
+# move on instead of waiting.
+[[ ${1:-} != "-y" ]] || export OMARCHY_UPDATE_UNATTENDED=${OMARCHY_UPDATE_UNATTENDED:-1}
+
+if [[ ${1:-} == "-y" ]] || omarchy-update-confirm; then
+  authorize_update
+
+  omarchy-update-stay-awake start
+
+  # rpm-ostree stages the new deployment; 77 means nothing new was found,
+  # which is not a failure.
+  upgrade_rc=0
+  if (( EUID == 0 )); then
+    rpm-ostree upgrade --unchanged-exit-77 || upgrade_rc=$?
+  else
+    sudo rpm-ostree upgrade --unchanged-exit-77 || upgrade_rc=$?
+  fi
+  case $upgrade_rc in
+  0) ;;
+  77) echo "No system update available." ;;
+  *)
+    echo -e "\033[31mError: rpm-ostree upgrade failed\033[0m" >&2
+    exit 1
+    ;;
+  esac
+
+  # Flatpaks update live, alongside the staged rpm deployment. A failure here
+  # is reported but does not take the whole update down with it.
+  flatpak_rc=0
+  flatpak update -y || flatpak_rc=$?
+  if (( flatpak_rc != 0 )); then
+    echo -e "\e[33mFlatpak update reported errors; system packages were updated.\e[0m" >&2
+  fi
+
+  # Migrations ship with the tree installed here and are written against
+  # it, so everything below waits on this finishing. An upgrade that stopped
+  # takes the update with it rather than migrating against what is still on disk.
+  if omarchy-migrate --pending >/dev/null; then
+    omarchy-restart-shell || true
+  fi
+  omarchy-migrate
+
+  # The upgrade went through, so there is no update left to show.
+  omarchy-done mark first-update
+  omarchy-shell -q omarchy.system-update clear
+
+  omarchy-hook post-update
+  # Optional tool downloads must not skip the reboot prompt after system
+  # packages have already been upgraded.
+  mise_updated=1
+  omarchy-update-mise || mise_updated=0
+
+  # A hidden browser would otherwise run the version it started with until logout.
+  omarchy-restart-browser --quiet || true
+
+  # The sleep inhibitor covers hooks and mise as well. Release it before
+  # offering a reboot: a confirmed reboot can terminate this process before
+  # its EXIT trap gets a chance to remove the persistent Stay Awake marker.
+  omarchy-update-stay-awake stop
+  update_stay_awake_stopped=1
+
+  if (( mise_updated == 0 )); then
+    echo -e "\e[33m\n$(omarchy-i18n update.miseFailed "'omarchy update mise'")\e[0m" >&2
+  fi
+
+  # rpm-ostree stages the new deployment without rebooting into it, so the
+  # reboot is offered, not taken. The sudo timestamp is still held, so the
+  # reboot needs no second prompt.
+  if gum confirm "$(omarchy-i18n update.rebootRequired)"; then
+    sudo reboot
+    exit 0
+  fi
+
+  end_update_authorization
+fi

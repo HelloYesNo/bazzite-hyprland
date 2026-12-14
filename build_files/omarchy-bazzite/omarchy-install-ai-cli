@@ -1,0 +1,76 @@
+#!/bin/bash
+
+# omarchy:summary=Install a coding agent's CLI
+# omarchy:args=[--check|--package] <agent>
+# omarchy:examples=omarchy install ai cli claude | omarchy install ai cli --check codex
+
+# Bazzite bridge: every coding agent installs from npm into ~/.local (the prefix
+# the menu guards and omarchy-launch-editor's shims already look at), so node comes
+# from the image's dnf5-installed nodejs rather than an Arch package. The
+# --check / --package interface, the per-agent installer dispatch, and the
+# post-install agent hooks are preserved exactly.
+
+mode=install
+if [[ ${1:-} == "--check" || ${1:-} == "--package" ]]; then
+  mode=${1#--}
+  shift
+fi
+
+agent=${1:-}
+case "$agent" in
+claude) package=@anthropic-ai/claude-code ;;
+codex) package=@openai/codex ;;
+opencode) package=opencode-ai ;;
+copilot) package=@github/copilot ;;
+kimi) package=kimi-code ;;
+qwen) package=@qwen-code/qwen-code ;;
+*)
+  echo "Usage: omarchy-install-ai-cli [--check|--package] <agent>" >&2
+  exit 1
+  ;;
+esac
+
+if [[ $mode == "package" ]]; then
+  echo "$package"
+  exit 0
+fi
+
+# A CLI that needs extra setup of its own lives in omarchy-install-ai-cli-<agent>
+# and calls back here with OMARCHY_INSTALL_AI_CLI_BASE=1 for the shared setup.
+if [[ $mode == "install" && -z ${OMARCHY_INSTALL_AI_CLI_BASE:-} ]]; then
+  installer="$OMARCHY_PATH/bin/omarchy-install-ai-cli-$agent"
+  if [[ -x $installer ]]; then
+    exec "$installer"
+  fi
+fi
+
+# Installed is the command on PATH (npm puts it in ~/.local/bin). An account
+# dispatcher isn't the CLI itself, this home's or not.
+installed() {
+  type -aP "$agent" | grep -vFm1 /omarchy/agent-accounts/bin/
+}
+
+if location=$(installed); then
+  if [[ $mode == "install" ]]; then
+    echo "$agent is already installed at $location"
+  fi
+  [[ $mode == "install" ]] && omarchy-agent-account-dispatch "$agent"
+  exit 0
+elif [[ $mode == "check" ]]; then
+  exit 1
+fi
+
+echo "Installing $agent ($package)..."
+mkdir -p "$HOME/.local"
+npm_config_prefix="$HOME/.local" npm install --global --no-fund --no-audit -- "$package" || exit 1
+installed >/dev/null || {
+  echo "Error: $agent did not install" >&2
+  exit 1
+}
+
+# An installed agent gets its account dispatcher, herdr's hooks, a launcher of
+# its own beside Agent, and the shared ~/.agents/AGENTS.md from its first session.
+omarchy-agent-account-dispatch "$agent"
+omarchy-agent-integrate-herdr "$agent"
+omarchy-agent-launcher "$agent" || true
+omarchy-agent-instructions "$agent" >/dev/null || true

@@ -87,6 +87,7 @@ gufo-store -- model store: run downloaded GGUF models with gufo or Unsloth Studi
       --batch N           llama.cpp: batch size
       --threads N         llama.cpp: CPU threads (0 = auto)
       --speculative MODE  gufo: dflash2|mtp|off (model defaults kept when unset)
+      --reasoning-budget N  gufo: reasoning tokens before </think> is forced (-1 unlimited, 0 off)
       --vision on|off     use the mmproj vision model (image input)
       --dflash-model P    gufo: speculative drafter GGUF path
       --mmproj P          vision (mmproj) GGUF path
@@ -628,6 +629,9 @@ render_unit() {
         if [ -n "$temp" ]; then flags+=(-t "$temp"); fi
         if [ -n "$topk" ]; then flags+=(--top-k "$topk"); fi
         if [ -n "$topp" ]; then flags+=(--top-p "$topp"); fi
+        local rb
+        rb=$(jq -r '.reasoning_budget // empty' <<<"$settings")
+        if [ -n "$rb" ]; then flags+=(--reasoning-budget "$rb"); fi
         if [ -n "$spec" ] && [ "$spec" != off ]; then
             flags+=(--speculative "$spec")
             if [ "$spec" = dflash2 ] && [ -n "$dflash" ] && [ -e "$dflash" ]; then
@@ -1027,7 +1031,7 @@ cmd_toggle_last() {
 
 cmd_set() {
     local id="" runner="gufo"
-    local ctx="" port="" name="" temp="" topk="" topp="" ngl="" batch="" threads="" spec="" vision="" dflash="" mmproj=""
+    local ctx="" port="" name="" temp="" topk="" topp="" ngl="" batch="" threads="" spec="" vision="" dflash="" mmproj="" rb=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --runner) runner="$2"; shift 2 ;;
@@ -1041,6 +1045,7 @@ cmd_set() {
             --batch) batch="$2"; shift 2 ;;
             --threads) threads="$2"; shift 2 ;;
             --speculative) spec="$2"; shift 2 ;;
+            --reasoning-budget) rb="$2"; shift 2 ;;
             --vision) vision="$2"; shift 2 ;;
             --dflash-model) dflash="$2"; shift 2 ;;
             --mmproj) mmproj="$2"; shift 2 ;;
@@ -1063,6 +1068,7 @@ cmd_set() {
     [ -n "$ngl" ]      && additions+=("ngl: ($ngl | tonumber)")
     [ -n "$batch" ]    && additions+=("batch: ($batch | tonumber)")
     [ -n "$threads" ]  && additions+=("threads: ($threads | tonumber)")
+    [ -n "$rb" ]      && additions+=("reasoning_budget: ($rb | tonumber)")
     [ -n "$spec" ]     && additions+=("speculative: \$spec")
     [ -n "$dflash" ]   && additions+=("dflash_model: \$dflash")
     [ -n "$mmproj" ]   && additions+=("mmproj: \$mmproj")

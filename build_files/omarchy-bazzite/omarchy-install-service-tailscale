@@ -1,0 +1,30 @@
+#!/bin/bash
+
+# omarchy:summary=Install the Tailscale mesh VPN service and a web app for the Tailscale Admin Console.
+# omarchy:requires-sudo=true
+
+# Bazzite bridge: tailscaled already ships in the base image, so the package
+# step is a no-op there and layers only where it is missing. systemd only sees
+# user units installed under ~/.config/systemd/user, so the Taildrop receiver
+# is copied there before it is enabled.
+
+echo -e "\nInstalling Tailscale..."
+omarchy-pkg-add tailscale
+
+echo -e "\nStarting Tailscale..."
+sudo systemctl enable --now tailscaled.service
+sudo tailscale up --accept-routes
+
+echo -e "\nAllowing $USER to manage Tailscale..."
+sudo tailscale set --operator="$USER"
+
+echo -e "\nReceiving Taildrop files in $HOME/Downloads..."
+mkdir -p "$HOME/.config/systemd/user"
+install -m 644 "$OMARCHY_PATH/default/systemd/user/omarchy-tailscale-receive.service" "$HOME/.config/systemd/user/"
+systemctl --user daemon-reload
+systemctl --user enable --now omarchy-tailscale-receive.service
+
+echo -e "\nAdding Tailscale to the bar..."
+omarchy-plugin-enable omarchy.tailscale
+
+omarchy-webapp-install "Tailscale" "https://login.tailscale.com/admin/machines" https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/tailscale-light.png

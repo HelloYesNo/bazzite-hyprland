@@ -1,0 +1,17 @@
+#!/bin/bash
+
+# omarchy:summary=Install Emacs
+
+# Bazzite bridge: Emacs layers from the rpm repos instead of the omarchy-emacs
+# AUR package. The rpm ships no .desktop file and no editor daemon, so the
+# command itself is launched. Layered packages land in the staged deployment,
+# so a fresh install is only usable after the next reboot.
+
+echo "Installing Emacs..."
+omarchy-pkg-add emacs || exit 1
+
+if command -v emacs >/dev/null 2>&1; then
+  setsid uwsm-app -- emacs >/dev/null 2>&1 &
+else
+  echo "Emacs is staged for the next boot; start it after you reboot."
+fi

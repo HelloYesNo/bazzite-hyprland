@@ -1,0 +1,54 @@
+#!/bin/bash
+
+# omarchy:summary=Install a Nerd Font and switch the system to it
+# omarchy:args=<display-name> <package> <family>
+# omarchy:examples=omarchy install font 'Cascadia Mono' ttf-cascadia-mono-nerd 'CaskaydiaMono Nerd Font'
+
+# Bazzite bridge: the Nerd Fonts are not packaged for Fedora, so instead of an
+# Arch package this downloads the upstream nerd-fonts v3.4.0 release zip for the
+# chosen font, verifies its sha256, unpacks it into ~/.local/share/fonts, refreshes
+# the font cache, and hands the family to omarchy-font-set. The Arch package name
+# ($2) the menu passes is ignored; the display name ($1) picks the zip.
+
+name="${1-}"
+family="${3-}"
+
+if [[ -z $name || -z $family ]]; then
+  echo "Usage: omarchy-install-font <display-name> <package> <family>" >&2
+  exit 1
+fi
+
+case "$name" in
+'Cascadia Mono') zip=CascadiaMono.zip; sha=95dc4ace16f5a45734fc584925b9ef24c23f46d54a3b66082bac1e3841a41593 ;;
+'Meslo LG Mono') zip=Meslo.zip; sha=13b502ac8c2bd9d3161018064560e23cd42b175bb730780a270975265a19ad57 ;;
+'Fira Code') zip=FiraCode.zip; sha=7cc4ffd8f7a1fc914cdab7b149808298165ff7a7f40e40d82dea9ebe41e8ca0b ;;
+'Victor Code') zip=VictorMono.zip; sha=9b4bd827fc59f60c5bd3306a31c148208522d5d6801b9fb5233c39c503013f2f ;;
+'Bitstream Vera Code') zip=BitstreamVeraSansMono.zip; sha=e245e428e58c6b4b74365f89bae9157c54377cfb7f266be223c25a60d1042f45 ;;
+*)
+  echo "No Nerd Fonts mapping for '$name'" >&2
+  exit 1
+  ;;
+esac
+
+url="https://github.com/ryanoasis/nerd-fonts/releases/download/v3.4.0/${zip}"
+
+printf -v url_q '%q' "$url"
+printf -v sha_q '%q' "$sha"
+printf -v zip_q '%q' "$zip"
+printf -v family_q '%q' "$family"
+
+# One command string, run inside the floating terminal so progress and any error
+# are visible. Everything the terminal itself needs is escaped (\$) so it is
+# expanded there, not here; the precomputed values are expanded here.
+inner="echo \"Installing ${name}...\"; "
+inner+="tmp=\$(mktemp); "
+inner+="curl -fsSL ${url_q} -o \"\$tmp\" && "
+inner+="actual=\$(sha256sum \"\$tmp\" | awk '{print \$1}'); "
+inner+="if [[ \"\$actual\" != ${sha_q} ]]; then echo \"Checksum mismatch for ${zip_q}\" >&2; rm -f \"\$tmp\"; exit 1; fi; "
+inner+="mkdir -p \"\$HOME/.local/share/fonts\" && "
+inner+="unzip -oq \"\$tmp\" -d \"\$HOME/.local/share/fonts\" && "
+inner+="rm -f \"\$tmp\" && "
+inner+="fc-cache -f && "
+inner+="omarchy-font-set ${family_q}"
+
+exec omarchy-launch-floating-terminal-with-presentation "$inner"

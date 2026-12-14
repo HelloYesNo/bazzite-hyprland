@@ -124,6 +124,22 @@ o.rebind("SUPER + SHIFT + W", "Omawrite", { launch = "omawrite" })
 -- open Folio's default (Home) -- same as the Nautilus fallback they replace.
 o.rebind("SUPER + SHIFT + F", "File manager", { launch = "folio" })
 o.rebind("SUPER + ALT + SHIFT + F", "File manager (current folder)", { launch = "folio" })
+-- omacalc is built from source (omarchy-apps.sh), but its upstream binding sits
+-- inside the disabled preinstalled-apps gate, so bind it explicitly. { launch =
+-- ... } runs it under uwsm-app.
+o.rebind("SUPER + SHIFT + Q", "Calculator", { launch = "omacalc" })
+o.rebind("XF86Calculator", "Calculator", { launch = "omacalc" })
+-- cliamp (music TUI) and herdr (agent TUI) are opt-in: install them with the
+-- ujust recipes (ujust cliamp-install / ujust herdr-install), which drop the
+-- binaries in ~/.local/bin. The upstream bindings are gated off here, so bind
+-- them explicitly; { tui = ..., focus = true } routes through the existing
+-- omarchy-launch-or-focus-tui helper (app id org.omarchy.<name>). Until the
+-- app is installed the key opens a terminal that exits at once; after
+-- `ujust <name>-install` the same key launches it. herdr's upstream binding is
+-- { omarchy = "terminal-herdr" }, which resolves to a pruned helper, so it is
+-- rebound to the tui path instead.
+o.rebind("SUPER + SHIFT + ALT + M", "Music TUI", { tui = "cliamp", focus = true })
+o.rebind("SUPER + CTRL + RETURN", "Herdr", { tui = "herdr", focus = true })
 EOF
 
 ### 6. Bar edge-to-edge (right margin)

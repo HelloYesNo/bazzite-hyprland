@@ -119,6 +119,20 @@ RUN --mount=type=bind,from=ctx,source=/omarchy-install.sh,target=/tmp/omarchy-in
     --mount=type=tmpfs,dst=/tmp \
     bash /tmp/omarchy-install.sh
 
+### Omarchy on Bazzite: pkg bridges, menu dispositions, guard patch, re-vendor
+## Finishes the Omarchy port: replaces the Arch package helpers with rpm-ostree/
+## flatpak bridges, rewrites the menu (hide Arch-only entries, point actions at
+## the bridges), re-vendors every helper the final menu reaches (the install
+## step's BFS seeds don't see menu-only helpers), patches the Quickshell menu
+## guards off pacman, and bundles nodejs + mise for the AI CLI and dev-env
+## installers. Docker stays out: podman is the runtime. See
+## build_files/omarchy-bazzite.sh for the full list.
+RUN --mount=type=bind,from=ctx,source=/omarchy-bazzite.sh,target=/tmp/omarchy-bazzite.sh \
+    --mount=type=bind,from=ctx,source=/omarchy-bazzite,target=/tmp/omarchy-bazzite \
+    --mount=type=cache,dst=/var/cache \
+    --mount=type=tmpfs,dst=/tmp \
+    bash /tmp/omarchy-bazzite.sh
+
 ### Desktop extras: bar widgets (local-AI model store, btop-style resources),
 ### gufo-store / llm-hold / gufo-models tooling, agents-status timer units,
 ### Bazzite keybinding fixes.
@@ -126,6 +140,14 @@ RUN --mount=type=bind,from=ctx,source=/omarchy-install.sh,target=/tmp/omarchy-in
 RUN --mount=type=bind,from=ctx,source=/desktop-extras.sh,target=/tmp/desktop-extras.sh \
     --mount=type=bind,from=ctx,source=/desktop-extras,target=/tmp/desktop-extras \
     bash /tmp/desktop-extras.sh
+
+### ujust: opt-in installs for the TUIs Omarchy binds keys to (cliamp, herdr)
+## The ublue justfile imports /usr/share/ublue-os/just/60-custom.just through
+## its optional-import slot (line 18), so dropping the file there is enough --
+## no base-justfile patching. Checksum-pinned release binaries land in
+## ~/.local/bin; nothing is installed unless a recipe is run.
+RUN --mount=type=bind,from=ctx,source=/60-custom.just,target=/tmp/60-custom.just \
+    install -Dm644 /tmp/60-custom.just /usr/share/ublue-os/just/60-custom.just
 
 RUN --mount=type=bind,from=ctx,source=/back-to-gaming-mode.sh,target=/tmp/back-to-gaming-mode.sh \
     bash /tmp/back-to-gaming-mode.sh

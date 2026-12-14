@@ -31,11 +31,50 @@ for u in "${UNITS[@]}"; do
     fi
 done
 
-# Decode speed: the most recent measured decode_tps from the service journal
-# (live number once the server has served a request); fall back to the last
-# benchmarked value.
-tps=$(journalctl --user -u "$active_unit" -n 400 --no-pager 2>/dev/null \
-      | grep -oE 'decode_tps=[0-9.]+' | tail -1 | cut -d= -f2 || true)
+# Decode speed, live while generating. gufo's /metrics counters update during
+# a request (tokens_predicted_total climbs per token; requests_processing says
+# whether anything is in flight). This script runs every 2s, so each run keeps
+# the previous sample in a state file and reports the rate between runs — the
+# true in-flight decode speed. When idle we fall back to the most recent
+# completed request's average from the journal, then to the last benchmarked
+# value.
+PREV="$STATE/.metrics-prev"
+port=$(systemctl --user show "$active_unit" -p ExecStart --value 2>/dev/null \
+       | grep -oE '\-p [0-9]+' | cut -d' ' -f2 || true)
+live=""
+if [ -n "$port" ] && systemctl --user is-active --quiet "$active_unit"; then
+    metrics=$(curl -s --max-time 2 "http://127.0.0.1:${port}/metrics" 2>/dev/null || true)
+    if [ -n "$metrics" ]; then
+        tok=$(printf '%s\n' "$metrics" | grep -E '^llamacpp:tokens_predicted_total ' | awk '{print $2}')
+        proc=$(printf '%s\n' "$metrics" | grep -E '^llamacpp:requests_processing ' | awk '{print $2}')
+        now=$(date +%s)
+        if [ -n "$tok" ] && [ -n "$proc" ]; then
+            if [ -f "$PREV" ]; then
+                read -r prev_tok prev_ts prev_proc < "$PREV" || true
+                if [ "$proc" -gt 0 ] 2>/dev/null && [ "${prev_proc:-0}" -gt 0 ] 2>/dev/null \
+                   && [ -n "${prev_tok:-}" ] && [ -n "${prev_ts:-}" ] \
+                   && [ "$tok" -ge "$prev_tok" ] 2>/dev/null; then
+                    # Second-or-later sample of an in-flight burst: clean delta.
+                    dt=$((now - prev_ts))
+                    if [ "$dt" -gt 0 ]; then
+                        live=$(awk -v t="$tok" -v p="$prev_tok" -v d="$dt" \
+                               'BEGIN { printf "%.1f", (t - p) / d }')
+                    fi
+                fi
+            fi
+            # First sample of a burst (proc 0->1) and idle runs just resync
+            # the sample; tok < prev_tok means the server restarted.
+            mkdir -p "$STATE"
+            printf '%s %s %s\n' "$tok" "$now" "$proc" > "$PREV"
+        fi
+    fi
+fi
+
+tps="$live"
+if [ -z "$tps" ]; then
+    tps=$(journalctl --user -u "$active_unit" -n 400 --no-pager 2>/dev/null \
+          | grep -oE 'decode_tps=[0-9.]+' | tail -1 | cut -d= -f2 || true)
+fi
 if [ -z "$tps" ]; then
     tps=64.6
 fi

@@ -1,0 +1,16 @@
+#!/bin/bash
+
+# omarchy:summary=Install the named packages.
+# omarchy:args=<packages...>
+
+# Bazzite bridge: upstream's fuzzy-finder package browser is Arch-only; here this
+# is a thin alias for omarchy-pkg-add, which resolves names and dispatches to
+# rpm-ostree or flatpak. Nothing in the shipped menu calls this, so it stays
+# minimal.
+
+if (( $# == 0 )); then
+  echo "Usage: omarchy-pkg-install <packages...>" >&2
+  exit 1
+fi
+
+omarchy-pkg-add "$@"

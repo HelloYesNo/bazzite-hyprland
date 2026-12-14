@@ -123,6 +123,7 @@ ExecStart=/usr/bin/gufo serve llm \
   --speculative dflash2 \
   --dflash-model /run/media/system/SPACE/Models/gufo/ISTA-DASLab-Qwen4-35B-A3B-GSQ-RCO-GGUF/Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf \
   --mmproj /run/media/system/SPACE/Models/gufo/ISTA-DASLab-Qwen4-35B-A3B-GSQ-RCO-GGUF/mmproj-Qwen4-35B-A3B-BF16.gguf \
+  --reasoning-budget 8192 \
   -p 8766 -c 128000
 Restart=on-failure
 RestartSec=5
@@ -160,6 +161,7 @@ ExecStart=/usr/bin/gufo serve llm \
   --speculative dflash2 \
   --dflash-model /run/media/system/SPACE/Models/gufo/ISTA-DASLab-Qwen4-35B-A3B-GSQ-RCO-GGUF/Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf \
   --mmproj /run/media/system/SPACE/Models/gufo/ISTA-DASLab-Qwen4-35B-A3B-GSQ-RCO-GGUF/mmproj-Qwen4-35B-A3B-BF16.gguf \
+  --reasoning-budget 8192 \
   -p 8766 -c 128000
 Restart=on-failure
 RestartSec=5

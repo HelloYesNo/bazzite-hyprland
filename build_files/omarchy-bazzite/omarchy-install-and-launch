@@ -1,0 +1,64 @@
+#!/bin/bash
+
+# omarchy:summary=Install a packaged app and launch it once it finishes
+# omarchy:args=<display-name> <packages> <desktop-id>
+# omarchy:examples=omarchy install and launch 'Sublime Text' sublime-text-4 sublime_text
+
+# Bazzite bridge: the packages are resolved through the same alias table the rest
+# of the pkg bridge uses. If the resolved target is a Flatpak app id, the app is
+# launched with `flatpak run`; otherwise a dotted desktop-id is launched as a
+# Flatpak and a plain one through gtk-launch. The install runs in a floating
+# terminal, so nothing may be chained after it by the caller.
+
+bazzite_pkg() {
+  case "$1" in
+  github-cli) echo gh ;;
+  moonlight-qt) echo com.moonlight_stream.Moonlight ;;
+  retroarch) echo org.libretro.RetroArch ;;
+  1password) echo com.onepassword.OnePassword ;;
+  visual-studio-code-bin) echo com.visualstudio.code ;;
+  zed) echo dev.zed.Zed ;;
+  zen-browser) echo app.zen_browser.zen ;;
+  sublime-text-4) echo com.sublimehq.SublimeText ;;
+  ollama-cuda | ollama-rocm | ollama-vulkan) echo ollama ;;
+  *) echo "$1" ;;
+  esac
+}
+
+name="${1-}"
+packages="${2-}"
+desktop_id="${3-}"
+
+if [[ -z $name || -z $packages || -z $desktop_id ]]; then
+  echo "Usage: omarchy-install-and-launch <display-name> <packages> <desktop-id>" >&2
+  exit 1
+fi
+
+printf -v install_message '%q' "Installing ${name}..."
+printf -v desktop_id_arg '%q' "$desktop_id"
+
+read -r -d '' -a package_list <<<"$packages" || true
+printf -v packages_arg '%q ' "${package_list[@]}"
+packages_arg="${packages_arg% }"
+
+# A flatpak target means `flatpak run`; prefer it over the desktop-id.
+flatpak_target=""
+for pkg in "${package_list[@]}"; do
+  r=$(bazzite_pkg "$pkg")
+  if [[ $r == *.* ]]; then
+    flatpak_target="$r"
+    break
+  fi
+done
+
+if [[ -n $flatpak_target ]]; then
+  launch="setsid flatpak run $(printf '%q' "$flatpak_target")"
+elif [[ $desktop_id == *.* ]]; then
+  launch="setsid flatpak run $(printf '%q' "$desktop_id")"
+else
+  launch="setsid uwsm-app -- gtk-launch ${desktop_id_arg}"
+fi
+
+# The subshell keeps & from backgrounding the package installation too.
+exec omarchy-launch-floating-terminal-with-presentation \
+  "echo ${install_message}; omarchy-pkg-add-curated ${packages_arg} && (${launch} >/dev/null 2>&1 &)"

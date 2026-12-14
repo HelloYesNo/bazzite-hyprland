@@ -1,0 +1,61 @@
+#!/bin/bash
+
+# omarchy:summary=Set the default browser for Omarchy and XDG handlers
+# omarchy:args=[chromium|chrome|brave|edge|firefox|zen]
+# omarchy:examples=omarchy default browser firefox | omarchy default browser brave
+
+# Bazzite bridge: the browsers are Flatpak apps here, so setting one installs
+# the Flatpak id and points XDG at the id's desktop file. Status mode keeps
+# upstream's output format — a bare browser name — because the menu guards and
+# omarchy-launch-browser read it; both the Flatpak and rpm desktop ids map to
+# the same name. The bundled-extension step is dropped: the flag files and the
+# Chrome policy it writes are for system installs, and Flatpak browsers do not
+# read either.
+
+installing=false
+if [[ ${1:-} == "--install" ]]; then
+  installing=true
+  shift
+fi
+
+if (($# == 0)); then
+  current_browser=$(omarchy-cmd-default-browser)
+  case "$current_browser" in
+  org.chromium.Chromium.desktop | chromium.desktop) echo "chromium" ;;
+  com.google.Chrome.desktop | google-chrome.desktop) echo "chrome" ;;
+  com.brave.Browser.desktop | brave-browser.desktop) echo "brave" ;;
+  com.microsoft.Edge.desktop | microsoft-edge.desktop) echo "edge" ;;
+  org.mozilla.firefox.desktop | firefox.desktop) echo "firefox" ;;
+  app.zen_browser.zen.desktop | zen.desktop) echo "zen" ;;
+  *) echo "$current_browser" ;;
+  esac
+  exit 0
+fi
+
+case "$1" in
+chromium) browser="chromium"; app_id="org.chromium.Chromium"; desktop_id="org.chromium.Chromium.desktop"; name="Chromium"; glyph= ;;
+chrome) browser="chrome"; app_id="com.google.Chrome"; desktop_id="com.google.Chrome.desktop"; name="Chrome"; glyph=󰊯 ;;
+brave) browser="brave"; app_id="com.brave.Browser"; desktop_id="com.brave.Browser.desktop"; name="Brave"; glyph=󰖟 ;;
+edge) browser="edge"; app_id="com.microsoft.Edge"; desktop_id="com.microsoft.Edge.desktop"; name="Edge"; glyph=󰇩 ;;
+firefox) browser="firefox"; app_id="org.mozilla.firefox"; desktop_id="org.mozilla.firefox.desktop"; name="Firefox"; glyph=󰈹 ;;
+zen) browser="zen"; app_id="app.zen_browser.zen"; desktop_id="app.zen_browser.zen.desktop"; name="Zen"; glyph=󰖟 ;;
+*)
+  echo "Usage: omarchy-default-browser <chromium|chrome|brave|edge|firefox|zen>"
+  exit 1
+  ;;
+esac
+
+if ! flatpak info "$app_id" &>/dev/null; then
+  if [[ $installing == "false" ]]; then
+    exec omarchy-launch-floating-terminal-with-presentation omarchy-default-browser --install "$browser"
+  else
+    omarchy-pkg-add "$app_id" || exit 1
+  fi
+fi
+
+# xdg-settings checks what it set by reading the handler back, which the
+# desktop-specific list would answer with omarchy-browser.desktop, so it must
+# only see mimeapps.list, where the browser itself is kept.
+env -u BROWSER XDG_CURRENT_DESKTOP= xdg-settings set default-web-browser "$desktop_id" || exit 1
+
+omarchy-notification-send -g $glyph "$(omarchy-i18n default.browserSet "$name")"

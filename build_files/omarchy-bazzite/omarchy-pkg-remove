@@ -1,0 +1,43 @@
+#!/bin/bash
+
+# omarchy:summary=Show a fuzzy-finder TUI for picking installed packages to remove, or remove the named ones.
+# omarchy:args=<packages...>
+# omarchy:requires-sudo=true
+
+# Bazzite bridge. With names, removal is tolerant per name (delegated to
+# omarchy-pkg-drop). With no names, pick from what can actually be removed: the
+# rpm packages layered on top of the image (rpm-ostree status lists them; the base
+# image itself cannot be shrunk) and the installed Flatpak apps.
+
+if (( $# > 0 )); then
+  omarchy-pkg-drop "$@"
+  omarchy-show-done $?
+  exit 0
+fi
+
+mapfile -t candidates < <(
+  {
+    rpm-ostree status --json 2>/dev/null |
+      jq -r '(.deployments[0].requested-local-packages // .deployments[0].requested-packages // [])[]?'
+    flatpak list --app --columns=application 2>/dev/null
+  } | sort -u
+)
+
+if (( ${#candidates[@]} == 0 )); then
+  echo "Nothing installed beyond the base image to remove."
+  exit 0
+fi
+
+selected=$(printf '%s\n' "${candidates[@]}" | fzf --multi \
+  --prompt='Remove package> ' \
+  --header='ctrl-r toggles selection, enter confirms' \
+  --color 'pointer:red,marker:red')
+
+if [[ -n $selected ]]; then
+  while IFS= read -r pkg; do
+    [[ -n $pkg ]] && omarchy-pkg-drop "$pkg"
+  done <<<"$selected"
+  omarchy-show-done 0
+fi
+
+exit 0

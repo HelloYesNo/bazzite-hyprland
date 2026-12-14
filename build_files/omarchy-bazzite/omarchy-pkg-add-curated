@@ -1,0 +1,19 @@
+#!/bin/bash
+
+# omarchy:summary=Install packages, routed the way this image installs everything.
+# omarchy:args=<packages...>
+# omarchy:hidden=true
+
+# Bazzite bridge: upstream gates the curated apps through a polkit policy file
+# (org.omarchy.pkg-add-curated.policy) that the omarchy package installs and that
+# lets the local session install them without a password. That policy and its
+# package do not exist on this ostree image, so there is nothing to gate against:
+# every install goes through omarchy-pkg-add, which resolves Arch names to their
+# Fedora rpm/flatpak target and dispatches accordingly (sudo for rpm-ostree).
+
+if (( $# == 0 )); then
+  echo "Usage: omarchy-pkg-add-curated <packages...>" >&2
+  exit 1
+fi
+
+omarchy-pkg-add "$@"

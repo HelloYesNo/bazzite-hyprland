@@ -1,0 +1,34 @@
+#!/bin/bash
+
+# omarchy:summary=Returns true if all of the named packages are installed on the system (or false if any of them are missing).
+# omarchy:args=<packages...>
+
+# Bazzite bridge: a dotted name is a Flatpak app id, anything else is an rpm
+# package name. Arch package names that Omarchy's menu still passes are mapped to
+# their Fedora equivalent first, so a guard that says "present" and the installer
+# that acts on it (omarchy-pkg-add) agree on the same target.
+
+bazzite_pkg() {
+  case "$1" in
+  github-cli) echo gh ;;
+  moonlight-qt) echo com.moonlight_stream.Moonlight ;;
+  retroarch) echo org.libretro.RetroArch ;;
+  1password) echo com.onepassword.OnePassword ;;
+  visual-studio-code-bin) echo com.visualstudio.code ;;
+  zed) echo dev.zed.Zed ;;
+  zen-browser) echo app.zen_browser.zen ;;
+  sublime-text-4) echo com.sublimehq.SublimeText ;;
+  ollama-cuda | ollama-rocm | ollama-vulkan) echo ollama ;;
+  *) echo "$1" ;;
+  esac
+}
+
+for pkg in "$@"; do
+  pkg=$(bazzite_pkg "$pkg")
+  case "$pkg" in
+  *.*) flatpak info "$pkg" &>/dev/null || exit 1 ;;
+  *) rpm -q -- "$pkg" &>/dev/null || exit 1 ;;
+  esac
+done
+
+exit 0

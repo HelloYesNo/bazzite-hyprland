@@ -1,0 +1,54 @@
+#!/bin/bash
+
+# omarchy:summary=Remove all the named packages from the system if they're installed (otherwise ignore).
+# omarchy:args=<packages...>
+# omarchy:requires-sudo=true
+
+# Bazzite bridge: a dotted name is uninstalled as a Flatpak app; anything else is
+# removed from the rpm deployment. Removal is tolerant per name, as upstream: a
+# package that is not installed is ignored, and a base rpm that ostree cannot
+# shrink out of the image is reported but does not fail the run.
+
+bazzite_pkg() {
+  case "$1" in
+  github-cli) echo gh ;;
+  moonlight-qt) echo com.moonlight_stream.Moonlight ;;
+  retroarch) echo org.libretro.RetroArch ;;
+  1password) echo com.onepassword.OnePassword ;;
+  visual-studio-code-bin) echo com.visualstudio.code ;;
+  zed) echo dev.zed.Zed ;;
+  zen-browser) echo app.zen_browser.zen ;;
+  sublime-text-4) echo com.sublimehq.SublimeText ;;
+  ollama-cuda | ollama-rocm | ollama-vulkan) echo ollama ;;
+  *) echo "$1" ;;
+  esac
+}
+
+remove_one() {
+  local r=$1
+  case "$r" in
+  *.*)
+    if flatpak info "$r" &>/dev/null; then
+      flatpak uninstall -y -- "$r" ||
+        echo "Warning: could not remove Flatpak $r" >&2
+    fi
+    ;;
+  *)
+    if rpm -q -- "$r" &>/dev/null; then
+      if (( EUID == 0 )); then
+        rpm-ostree uninstall -- "$r" 2>/dev/null ||
+          echo "Warning: could not remove $r (base packages cannot leave the ostree image)" >&2
+      else
+        sudo rpm-ostree uninstall -- "$r" 2>/dev/null ||
+          echo "Warning: could not remove $r (base packages cannot leave the ostree image)" >&2
+      fi
+    fi
+    ;;
+  esac
+}
+
+for pkg in "$@"; do
+  remove_one "$(bazzite_pkg "$pkg")"
+done
+
+exit 0

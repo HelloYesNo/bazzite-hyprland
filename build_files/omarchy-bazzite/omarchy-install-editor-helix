@@ -1,0 +1,38 @@
+#!/bin/bash
+
+# omarchy:summary=Install Helix and configure it to use the current Omarchy theme
+
+# Bazzite bridge: Helix layers from the rpm repos. Fedora ships it as `hx`
+# rather than `helix`, so a `helix` alias is exposed in ~/.local/bin for the
+# default-editor selection and launch-editor (the upstream bashrc alias does
+# the reverse and would shadow the real binary).
+
+echo "Installing Helix..."
+omarchy-pkg-add helix || exit 1
+
+mkdir -p ~/.config/helix/themes
+
+# Symlink the rendered Omarchy theme so Helix tracks the active theme
+ln -sf "$HOME/.local/state/omarchy/current/theme/helix.toml" ~/.config/helix/themes/omarchy.toml
+
+# Only seed a config.toml if the user does not already have one
+if [[ ! -f ~/.config/helix/config.toml ]]; then
+  cat >~/.config/helix/config.toml <<'EOF'
+theme = "omarchy"
+EOF
+fi
+
+# Ensure the symlink target exists for users whose current theme predates this template
+if [[ ! -e $HOME/.local/state/omarchy/current/theme/helix.toml ]]; then
+  omarchy-theme-refresh
+fi
+
+if command -v hx >/dev/null 2>&1 && ! command -v helix >/dev/null 2>&1; then
+  mkdir -p "$HOME/.local/bin"
+  printf '#!/bin/bash\nexec hx "$@"\n' >"$HOME/.local/bin/helix"
+  chmod +x "$HOME/.local/bin/helix"
+fi
+
+if ! command -v hx >/dev/null 2>&1; then
+  echo "Helix is staged for the next boot; it will be available after you reboot."
+fi

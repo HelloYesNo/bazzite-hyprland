@@ -1,0 +1,80 @@
+# Bazzite-local ujust recipes, imported by /usr/share/ublue-os/justfile through
+# its optional `import? "/usr/share/ublue-os/just/60-custom.just"` slot -- no
+# base-justfile patching needed.
+#
+# Opt-in installs for the two TUIs Omarchy binds keys to but does not ship on
+# this image. Both publish checksummed Linux release binaries; these recipes pin
+# a version, verify the SHA-256, and install to ~/.local/bin (already on PATH).
+# Nothing here needs sudo, and nothing is installed unless you run a recipe --
+# the rest of the image is unaffected.
+#
+#   ujust cliamp-install / cliamp-uninstall   music TUI   (SUPER + SHIFT + ALT + M)
+#   ujust herdr-install  / herdr-uninstall    agent TUI   (SUPER + CTRL + RETURN)
+#
+# The keybindings are rebound in the skel Hyprland config (desktop-extras.sh);
+# they launch the TUI through omarchy-launch-or-focus-tui once the binary is on
+# PATH. Until then the key opens a terminal that exits at once.
+
+cliamp-version := "2.5.0"
+herdr-version := "0.9.5"
+
+alias ci := cliamp-install
+alias cu := cliamp-uninstall
+alias hi := herdr-install
+alias hu := herdr-uninstall
+
+# Install cliamp (terminal music player, github.com/bjarneo/cliamp).
+[group("omarchy")]
+cliamp-install:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    ver="{{ cliamp-version }}"
+    case "$(uname -m)" in
+      x86_64)   asset="cliamp-linux-amd64"; sum="81e08ccc2b48f4ba5a4b293283a01448c945bc3dff6012b6dedf6be8ef6bc8c2" ;;
+      aarch64)  asset="cliamp-linux-arm64"; sum="e470739537ae06b3055db2ad94335f88a617dca14e2865e613cd225f55157daf" ;;
+      *) echo "cliamp-install: unsupported architecture $(uname -m)" >&2; exit 1 ;;
+    esac
+    base="https://github.com/bjarneo/cliamp/releases/download/v${ver}"
+    tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+    echo "Downloading cliamp ${ver} (${asset})..."
+    curl -fsSL --retry 3 "$base/$asset" -o "$tmp/$asset"
+    actual="$(sha256sum "$tmp/$asset" | awk '{print $1}')"
+    [[ "$actual" == "$sum" ]] || { echo "checksum mismatch for $asset (got $actual)" >&2; exit 1; }
+    mkdir -p "$HOME/.local/bin"
+    install -m755 "$tmp/$asset" "$HOME/.local/bin/cliamp"
+    echo "cliamp ${ver} installed to ~/.local/bin/cliamp"
+    command -v ffmpeg    >/dev/null 2>&1 || echo "note: cliamp plays audio through ffmpeg, which is not on PATH -- install it for full playback"
+    command -v yt-dlp    >/dev/null 2>&1 || echo "note: for video audio cliamp wants yt-dlp -- install it with your package manager (e.g. brew install yt-dlp)"
+
+# Remove the cliamp binary installed by cliamp-install.
+[group("omarchy")]
+cliamp-uninstall:
+    @rm -f "$HOME/.local/bin/cliamp"
+    @echo "cliamp removed from ~/.local/bin"
+
+# Install herdr (agent/TUI manager, herdr.dev).
+[group("omarchy")]
+herdr-install:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    ver="{{ herdr-version }}"
+    case "$(uname -m)" in
+      x86_64)   asset="herdr-linux-x86_64";   sum="14d9e8bc8b4a9e0118d77c32266f76d461f09b40342eb23752960bd89f59929d" ;;
+      aarch64)  asset="herdr-linux-aarch64";  sum="17d7536f2da50859523680ef279dffcac8e4a235f4e46fe8da6c2ec44141897c" ;;
+      *) echo "herdr-install: unsupported architecture $(uname -m)" >&2; exit 1 ;;
+    esac
+    base="https://github.com/herdrdev/herdr/releases/download/v${ver}"
+    tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+    echo "Downloading herdr ${ver} (${asset})..."
+    curl -fsSL --retry 3 "$base/$asset" -o "$tmp/$asset"
+    actual="$(sha256sum "$tmp/$asset" | awk '{print $1}')"
+    [[ "$actual" == "$sum" ]] || { echo "checksum mismatch for $asset (got $actual)" >&2; exit 1; }
+    mkdir -p "$HOME/.local/bin"
+    install -m755 "$tmp/$asset" "$HOME/.local/bin/herdr"
+    echo "herdr ${ver} installed to ~/.local/bin/herdr"
+
+# Remove the herdr binary installed by herdr-install.
+[group("omarchy")]
+herdr-uninstall:
+    @rm -f "$HOME/.local/bin/herdr"
+    @echo "herdr removed from ~/.local/bin"

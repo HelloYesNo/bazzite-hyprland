@@ -1,0 +1,33 @@
+#!/bin/bash
+
+# omarchy:summary=Returns true if any of the named packages are missing from the system (or false if they're all there).
+# omarchy:args=<packages...>
+
+# Inverse of omarchy-pkg-present. With no arguments nothing is missing, so it
+# exits 1, matching upstream. Same Arch-name mapping so guards agree with the
+# installer.
+
+bazzite_pkg() {
+  case "$1" in
+  github-cli) echo gh ;;
+  moonlight-qt) echo com.moonlight_stream.Moonlight ;;
+  retroarch) echo org.libretro.RetroArch ;;
+  1password) echo com.onepassword.OnePassword ;;
+  visual-studio-code-bin) echo com.visualstudio.code ;;
+  zed) echo dev.zed.Zed ;;
+  zen-browser) echo app.zen_browser.zen ;;
+  sublime-text-4) echo com.sublimehq.SublimeText ;;
+  ollama-cuda | ollama-rocm | ollama-vulkan) echo ollama ;;
+  *) echo "$1" ;;
+  esac
+}
+
+for pkg in "$@"; do
+  pkg=$(bazzite_pkg "$pkg")
+  case "$pkg" in
+  *.*) flatpak info "$pkg" &>/dev/null || exit 0 ;;
+  *) rpm -q -- "$pkg" &>/dev/null || exit 0 ;;
+  esac
+done
+
+exit 1

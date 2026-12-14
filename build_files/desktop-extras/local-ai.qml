@@ -45,6 +45,7 @@ Item {
   property bool active: false           // any model server unit running
   property real tps: 0                  // displayed decode speed (live while generating)
   property real lastTps: 0              // last completed decode speed (idle fallback)
+  property real lastLiveMs: 0           // wall-clock ms of the last live in-flight sample
   property int activePort: 0            // port of the currently-running server
   property real prevTokens: -1          // previous tokens_predicted_total counter
   property real prevTime: 0             // wall-clock ms of the previous sample
@@ -121,7 +122,12 @@ Item {
                 : ((r.vulkan && r.vulkan.active) ? r.vulkan : null)
         if (act) {
           anyActive = true
-          if (!ap && act.port) ap = Number(act.port) || 0
+          if (!ap) {
+            // The port may sit at the top level (vulkan runner) or nested
+            // under settings (gufo runner); accept either.
+            var p = act.port || (act.settings ? act.settings.port : 0)
+            if (p) ap = Number(p) || 0
+          }
         }
       }
       root.active = anyActive
@@ -159,11 +165,13 @@ Item {
   }
 
   // ---- live decode speed -------------------------------------------------
-  // The server exposes Prometheus counters at /metrics. tokens_predicted_total
-  // climbs while a generation is in flight, so the delta between two samples
-  // spaced ~2s apart is the *current* decode speed (the seconds counter only
-  // updates at completion, so it can't be used live). When idle we fall back
-  // to the last completed request's speed so the readout stays meaningful.
+  // The server exposes Prometheus counters at /metrics that update *during*
+  // generation (verified live): tokens_predicted_total climbs per token and
+  // requests_processing says whether anything is in flight. The delta between
+  // two samples ~2s apart is the current decode speed. requests_processing
+  // gates the readout so idle windows can't dilute it: while generating we
+  // show the live rate, right after a request ends we hold it briefly, and
+  // when idle we fall back to the last completed request's average.
   Process {
     id: metricsProc
     command: ["bash", "-c", "true"]
@@ -193,17 +201,33 @@ Item {
   function applyMetrics(text) {
     var tok = root.numMetric(text, "llamacpp:tokens_predicted_total")
     var gauge = root.numMetric(text, "llamacpp:predicted_tokens_seconds")
+    var proc = root.numMetric(text, "llamacpp:requests_processing")
     var now = Date.now()
     var live = 0
-    if (root.prevTokens >= 0 && tok > root.prevTokens) {
-      var dt = (now - root.prevTime) / 1000
-      if (dt > 0) live = (tok - root.prevTokens) / dt
+    if (tok >= 0) {
+      if (root.prevTokens >= 0 && tok >= root.prevTokens) {
+        var dt = (now - root.prevTime) / 1000
+        if (dt > 0) live = (tok - root.prevTokens) / dt
+      }
+      // tok < prevTokens means the server restarted and the counter reset:
+      // resync without computing a (negative) rate.
+      root.prevTokens = tok
+      root.prevTime = now
     }
-    root.prevTokens = tok
-    root.prevTime = now
-    if (live > 0) root.tps = live
-    else if (gauge > 0) root.tps = gauge
-    else root.tps = root.lastTps
+    if (proc > 0 && live > 0) {
+      // Generating: show the true in-flight rate, refreshed every poll.
+      root.tps = live
+      root.lastLiveMs = now
+    } else if (proc > 0) {
+      // Generating but this is the burst's first sample: keep previous value.
+    } else if (now - root.lastLiveMs < 4000 && root.tps > 0) {
+      // Request just finished: hold the last live rate briefly instead of
+      // snapping to the completion average.
+    } else if (gauge > 0) {
+      root.tps = gauge
+    } else {
+      root.tps = root.lastTps
+    }
   }
 
   // Refresh the live speed every 2 seconds (the catalog/status poll stays at
