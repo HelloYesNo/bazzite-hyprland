@@ -32,6 +32,30 @@ if [[ -n "$INSTALLED" ]]; then
     dnf5 remove -y $INSTALLED
 fi
 
+## GNOME apps that duplicate what this image ships, or are plain GNOME bloat.
+## Verified: none has a requirer outside this set; Folio does not link
+## nautilus/papers, and omacalc / folio / btop / the Omarchy editors already
+## cover calculator, file manager, system monitor and text editing. The Papers
+## viewer stack and gnome-color-manager / yelp have no menu entry here.
+## nautilus-extensions + nautilus-python are KEPT: steamdeck-gnome-presets
+## requires nautilus-python, which needs the nautilus-extensions library. Only
+## the nautilus app itself goes. tecla (Deck on-screen keyboard) and zenity
+## (used by scripts) are kept too.
+APP_PKGS="nautilus papers-previewer papers-nautilus papers-thumbnailer \
+          gnome-disk-utility epiphany-runtime gnome-color-manager yelp"
+
+APP_INSTALLED=""
+for p in $APP_PKGS; do
+    if rpm -q "$p" >/dev/null 2>&1; then
+        APP_INSTALLED="$APP_INSTALLED $p"
+    fi
+done
+
+if [[ -n "$APP_INSTALLED" ]]; then
+    # shellcheck disable=SC2086
+    dnf5 remove -y $APP_INSTALLED
+fi
+
 # Belt and braces: make sure no gnome session file can be picked up.
 rm -f /usr/share/wayland-sessions/gnome.desktop /usr/share/xsessions/gnome.desktop
 

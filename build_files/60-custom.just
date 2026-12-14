@@ -10,6 +10,8 @@
 #
 #   ujust cliamp-install / cliamp-uninstall   music TUI   (SUPER + SHIFT + ALT + M)
 #   ujust herdr-install  / herdr-uninstall    agent TUI   (SUPER + CTRL + RETURN)
+#   ujust clean-gnome-flatpaks                remove the GNOME/bloat flatpaks a
+#                                             prior Bazzite setup left on /var
 #
 # The keybindings are rebound in the skel Hyprland config (desktop-extras.sh);
 # they launch the TUI through omarchy-launch-or-focus-tui once the binary is on
@@ -78,3 +80,44 @@ herdr-install:
 herdr-uninstall:
     @rm -f "$HOME/.local/bin/herdr"
     @echo "herdr removed from ~/.local/bin"
+
+# Remove the GNOME/bloat flatpaks a prior Bazzite setup left on the host.
+#
+# These system flatpaks live in /var/lib/flatpak (host state), not in the image,
+# so they persist across deployments and an image change cannot remove them. This
+# image ships omacalc / omaview / folio / btop and the Omarchy editors, so the
+# GNOME apps below are duplicates; Mission Center duplicates btop. The Bazzite
+# flare flatpaks (Discord, Heroic, Protontricks/ProtonPlus, OBS, Warehouse,
+# karere, Gear Lever, Refine, Firefox, Mozilla VPN, PrismLauncher, qBittorrent,
+# Signal, VacuumTube, Flatseal, Extension Manager, Zed, Stremio, DistroShelf) are
+# kept, and app data is left in place (no --delete-data).
+# Removes the duplicate GNOME/bloat flatpaks (sudo; keeps app data).
+[group("omarchy")]
+clean-gnome-flatpaks:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! command -v flatpak >/dev/null 2>&1; then
+      echo "clean-gnome-flatpaks: flatpak is not installed -- nothing to do." >&2
+      exit 0
+    fi
+    apps=(
+      org.gnome.baobab org.gnome.Calculator org.gnome.Calendar org.gnome.Characters
+      org.gnome.clocks org.gnome.Contacts org.gnome.Firmware org.gnome.font-viewer
+      org.gnome.Logs org.gnome.Loupe org.gnome.NautilusPreviewer org.gnome.Papers
+      org.gnome.Showtime org.gnome.TextEditor org.gnome.Weather
+      io.missioncenter.MissionCenter
+    )
+    present=()
+    for id in "${apps[@]}"; do
+      if flatpak info "$id" >/dev/null 2>&1; then
+        present+=("$id")
+      fi
+    done
+    if (( ${#present[@]} == 0 )); then
+      echo "clean-gnome-flatpaks: no duplicate GNOME/bloat flatpaks found."
+      exit 0
+    fi
+    echo "Removing ${#present[@]} duplicate GNOME/bloat flatpak(s):"
+    printf '  %s\n' "${present[@]}"
+    sudo flatpak uninstall -y --non-interactive "${present[@]}"
+    echo "Done. App data was left in place; reinstall anything you want with flatpak install."
