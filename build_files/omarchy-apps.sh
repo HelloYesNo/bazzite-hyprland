@@ -11,6 +11,7 @@
 #   omacut    C++/Qt Quick video trimmer   (CMake)
 #   omaview   C++/Qt Quick picture viewer  (CMake; also needs wayland-protocols)
 #   omawrite  C++/Qt Quick markdown editor (CMake)
+#   omacalc   C++/Qt Quick calculator      (CMake; SUPER + SHIFT + Q / XF86Calculator)
 #   plain     C++/Qt Quick config-file editor (CMake; Omarchy's default editor,
 #             what SUPER + SHIFT + N launches)
 #   omarchy-screensaver  Rust Wayland screensaver (cargo)
@@ -34,6 +35,7 @@ set -ouex pipefail
 OMACUT_REF=${OMACUT_REF:-v0.8.4}
 OMAVIEW_REF=${OMAVIEW_REF:-v0.1.2}
 OMAWRITE_REF=${OMAWRITE_REF:-v0.7.9}
+OMACALC_REF=${OMACALC_REF:-v0.4.2}
 PLAIN_REF=${PLAIN_REF:-v0.4.2}
 OMASCREENSAVER_REF=${OMASCREENSAVER_REF:-v1.3.1}
 OMATASKMANAGER_REF=${OMATASKMANAGER_REF:-v0.1.1}
@@ -53,14 +55,26 @@ dnf5 install -y --setopt=install_weak_deps=False \
 ### Runtime libs/plugins the apps load at run time
 ## qt6-qtmultimedia: omacut/omaview playback; qt6-qtimageformats: extra image
 ## codecs for omaview; qt6-qtsvg: omaview SVG; ffmpeg: omacut trim backend;
+## zbar: zbarimg, the QR decoder omarchy-capture-qr shells out to;
 ## desktop-file-utils + hicolor-icon-theme: menu/icon registration.
 dnf5 install -y --setopt=install_weak_deps=False \
     qt6-qtmultimedia qt6-qtimageformats qt6-qtsvg \
-    ffmpeg hicolor-icon-theme desktop-file-utils
+    ffmpeg zbar hicolor-icon-theme desktop-file-utils
 
 WORK=/tmp/omarchy-apps
 rm -rf "$WORK"
 mkdir -p "$WORK"
+
+### Rust builds: give cargo a CARGO_HOME it can actually create.
+## cargo 1.100's package-cache lock dies with EEXIST against the default
+## /root/.cargo in this build environment -- "failed to acquire package cache
+## lock" -> "failed to create directory `/root/.cargo`" -> "File exists" --
+## which is what killed the 2026-12-13 builds at the screensaver step. Point
+## cargo at a fresh dir under the build's tmpfs instead: it does not
+## pre-exist, so cargo creates it cleanly, and it is torn down with $WORK.
+## The screensaver cargo build and task-manager's cmake-driven cargo both
+## inherit it.
+export CARGO_HOME="$WORK/cargo-home"
 
 ### ---- Qt Quick apps (CMake) ----------------------------------------------
 ## Build only the main target: each upstream CMakeLists also declares test
@@ -94,6 +108,7 @@ build_qt_app() {
 build_qt_app omacut   "$OMACUT_REF"   pkgbuild
 build_qt_app omaview  "$OMAVIEW_REF"  share
 build_qt_app omawrite "$OMAWRITE_REF" pkgbuild fonts/OFL.txt
+build_qt_app omacalc  "$OMACALC_REF"  pkgbuild fonts/OFL.txt
 build_qt_app plain    "$PLAIN_REF"    pkgbuild
 
 ### ---- omarchy-screensaver (Rust) -----------------------------------------
@@ -134,12 +149,12 @@ command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q
 command -v gtk-update-icon-cache   >/dev/null 2>&1 && gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
 
 ### Sanity: each binary must exist and be executable
-for bin in /usr/bin/omacut /usr/bin/omaview /usr/bin/omawrite /usr/bin/plain \
+for bin in /usr/bin/omacut /usr/bin/omaview /usr/bin/omawrite /usr/bin/omacalc /usr/bin/plain \
            /usr/lib/omarchy-screensaver/omarchy-screensaver \
            /usr/bin/omarchy-task-manager; do
     test -x "$bin" || { echo "!! missing $bin"; exit 1; }
 done
 echo '=== Omarchy apps installed ==='
-ls -la /usr/bin/omacut /usr/bin/omaview /usr/bin/omawrite /usr/bin/plain \
+ls -la /usr/bin/omacut /usr/bin/omaview /usr/bin/omawrite /usr/bin/omacalc /usr/bin/plain \
        /usr/bin/omarchy-task-manager \
        /usr/lib/omarchy-screensaver/omarchy-screensaver 2>/dev/null
