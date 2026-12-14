@@ -73,9 +73,11 @@ echo "=== vendoring applications/ ==="
 mkdir -p "$OMARCHY_PATH/applications"
 cp -a "$SRC/applications/." "$OMARCHY_PATH/applications/"
 
-### 4. nodejs for the AI CLI installers (npm under ~/.local at runtime)
-echo "=== bundling nodejs ==="
-dnf5 install -y --setopt=install_weak_deps=False nodejs
+### 4. nodejs + npm for the AI CLI installers (they npm-install to ~/.local at runtime)
+## Fedora splits npm out of the nodejs package: nodejs is just /usr/bin/node,
+## and nodejs-npm owns /usr/bin/npm (tracking the default nodejs version).
+echo "=== bundling nodejs + npm ==="
+dnf5 install -y --setopt=install_weak_deps=False nodejs nodejs-npm
 node --version
 npm --version
 
