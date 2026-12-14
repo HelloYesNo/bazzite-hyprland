@@ -11,23 +11,26 @@
 #   1. Writes the Bazzite pkg bridges and override scripts over the Arch ones
 #      (rpm-ostree/flatpak instead of pacman; staged layering with a reboot
 #      note instead of live installs).
-#   2. Rewrites the vendored menu to its Bazzite dispositions (id-keyed: HIDE
+#   2. Installs the omarchy-local-ai engine (the models panel's backend): pure
+#      Python, rootless-Podman model servers, digest-pinned catalog. The closure
+#      whitelists the name because the engine is not a helper in the tarball.
+#   3. Rewrites the vendored menu to its Bazzite dispositions (id-keyed: HIDE
 #      deletes the entry, REWRITE splices action/when/disabled/checked).
-#   3. Vendors the whole applications/ dir (webapp launchers route through the
+#   4. Vendors the whole applications/ dir (webapp launchers route through the
 #      shipped omarchy-launch-webapp).
-#   4. Re-vendors every omarchy-* helper the FINAL menu (plus the explicit
+#   5. Re-vendors every omarchy-* helper the FINAL menu (plus the explicit
 #      seeds Panel.qml and the terminal bindings reach) transitively needs,
 #      with an EXCLUDE list of Arch-only dead paths (boot control, factory
 #      reset, passwordless login, AUR plumbing). Unresolved references fail
 #      the build -- the menu never offers a broken helper.
-#   5. Patches the two vendored scripts that still name pacman/docker:
+#   6. Patches the two vendored scripts that still name pacman/docker:
 #      omarchy-models (pkexec pacman -> pkg bridge) and
 #      omarchy-install-docker-dbs (sudo docker run -> podman run).
-#   6. Patches the Quickshell menu guard batch off pacman onto rpm/flatpak
+#   7. Patches the Quickshell menu guard batch off pacman onto rpm/flatpak
 #      (boot-id-cached NAME snapshot + flatpak info for dotted names).
-#   7. Bundles nodejs (AI CLI npm installers) and mise (dev-env installer),
+#   8. Bundles nodejs (AI CLI npm installers) and mise (dev-env installer),
 #      sha256-pinned.
-#   8. Re-runs the PATH symlink loop for everything new, then validates:
+#   9. Re-runs the PATH symlink loop for everything new, then validates:
 #      every menu token resolves, every reachable helper's references resolve,
 #      every bash helper parses, MenuModel.js passes node --check.
 #
@@ -64,16 +67,39 @@ for f in "$BAZZITE_DIR"/omarchy-*; do
     install -m 755 "$f" "$OMARCHY_PATH/bin/$name"
 done
 
-### 2. Menu dispositions
+### 2. The local-model engine (omarchy-local-ai) -- the models panel's backend
+## Pure Python 3.11+ (the base ships 3.15), runs rootless Podman model servers
+## from a digest-pinned catalog that ships with it. The vendored omarchy-models
+## wrapper routes `omarchy models <cmd>` here; the closure whitelists the name
+## because the engine is not a helper in the tarball's bin/. Install the tree
+## where the Arch package would put it and symlink the entry script, so the
+## wrapper, the agents panel and the engine's own catalog lookup all resolve.
+echo "=== installing omarchy-local-ai engine ==="
+OLA_VERSION=v0.25.0
+OLA_SHA256=3f7511fe3805693083ab78c74b0ce516da86ad86be04c243535bd8c394acf3e6
+curl -fsL "https://github.com/omacom/omarchy-local-ai/archive/refs/tags/${OLA_VERSION}.tar.gz" \
+    -o "$WORK/ola.tar.gz"
+echo "${OLA_SHA256}  ${WORK}/ola.tar.gz" | sha256sum -c -
+mkdir -p /usr/share/omarchy-local-ai
+tar -xzf "$WORK/ola.tar.gz" --strip-components=1 -C /usr/share/omarchy-local-ai
+ln -sfn /usr/share/omarchy-local-ai/omarchy-local-ai /usr/bin/omarchy-local-ai
+# The NetworkManager dispatcher hook (DGX Spark cable probe) is inert without
+# an Infiniband port; install it where the Arch package would, if NM is present.
+if [[ -d /etc/NetworkManager/dispatcher.d ]]; then
+    install -m 755 /usr/share/omarchy-local-ai/system/90-omarchy-local-ai-link \
+        /etc/NetworkManager/dispatcher.d/90-omarchy-local-ai-link
+fi
+
+### 3. Menu dispositions
 echo "=== rewriting menu ==="
 python3 "$BAZZITE_DIR/menu-rewrite.py" "$MENU"
 
-### 3. applications/ (webapp launchers; omarchy-launch-webapp routes them)
+### 4. applications/ (webapp launchers; omarchy-launch-webapp routes them)
 echo "=== vendoring applications/ ==="
 mkdir -p "$OMARCHY_PATH/applications"
 cp -a "$SRC/applications/." "$OMARCHY_PATH/applications/"
 
-### 4. nodejs + npm for the AI CLI installers (they npm-install to ~/.local at runtime)
+### 5. nodejs + npm for the AI CLI installers (they npm-install to ~/.local at runtime)
 ## Fedora splits npm out of the nodejs package: nodejs is just /usr/bin/node,
 ## and nodejs-npm owns /usr/bin/npm (tracking the default nodejs version).
 echo "=== bundling nodejs + npm ==="
@@ -81,7 +107,7 @@ dnf5 install -y --setopt=install_weak_deps=False nodejs nodejs-npm
 node --version
 npm --version
 
-### 5. Closure: re-vendor everything the final menu transitively reaches
+### 6. Closure: re-vendor everything the final menu transitively reaches
 echo "=== closure re-vendor ==="
 python3 - "$SRC/bin" "$OMARCHY_PATH/bin" "$MENU" <<'PY'
 import os, re, shutil, sys
@@ -181,7 +207,7 @@ print(f"menu tokens={len(menu_tokens)} seeds={len(seeds)} "
 sys.exit(fail)
 PY
 
-### 6. Patch the vendored scripts that still name pacman / docker
+### 7. Patch the vendored scripts that still name pacman / docker
 echo "=== patching vendored scripts ==="
 python3 - <<'PY'
 import sys
@@ -238,13 +264,13 @@ if "sudo docker" in body:
     sys.exit("omarchy-install-docker-dbs: stray sudo docker reference remains")
 PY
 
-### 7. Menu guard batch off pacman
+### 8. Menu guard batch off pacman
 echo "=== patching MenuModel.js guards ==="
 python3 "$BAZZITE_DIR/menu-model-patch.py" \
     "$OMARCHY_PATH/shell/plugins/menu/MenuModel.js"
 node --check "$OMARCHY_PATH/shell/plugins/menu/MenuModel.js"
 
-### 8. mise for the dev-env installers (not in any repo; sha256-pinned release)
+### 9. mise for the dev-env installers (not in any repo; sha256-pinned release)
 echo "=== bundling mise ==="
 case "$(uname -m)" in
   x86_64)  MISE_ARCH=x64;   MISE_SHA256=a2d323c21b4e5386fe556aef130f2268620ad0a2fc4c7aff664e4275868a749f ;;
