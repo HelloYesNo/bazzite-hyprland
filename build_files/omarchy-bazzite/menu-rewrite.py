@@ -22,8 +22,10 @@ MENU = sys.argv[1] if len(sys.argv) > 1 else "/usr/share/omarchy/default/omarchy
 # or apps this image deliberately does not ship).
 # ---------------------------------------------------------------------------
 HIDE = {
-    # install.cli -- Arch/AUR-only CLIs
+    # install.cli -- Arch/AUR-only CLIs (remove counterparts hidden too: the
+    # apps are not installable here, so the remove entries are dead weight)
     "install.cli.basecamp", "install.cli.hey", "install.cli.cloudflare", "install.cli.hunk",
+    "remove.cli.basecamp", "remove.cli.hey", "remove.cli.cloudflare", "remove.cli.hunk",
     # install.browser -- no flatpak/rpm path we ship
     "install.browser.brave-origin", "install.browser.ladybird",
     # remove.browser -- same
