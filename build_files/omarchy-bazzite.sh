@@ -38,7 +38,12 @@
 #   11. fastfetch: vendored config + alias override over Bazzite's, ostree
 #       patches for the pacman-dependent version helpers, version file.
 #   12. Plymouth: script plugin package, omarchy theme, plymouthd.conf.
-#   13. Validate: every bash helper parses (menu-token and reference
+#   13. Session seed: a one-shot-per-account user unit that seeds branding for
+#       accounts predating the port, restages a placeholder-only theme state
+#       onto the packaged wallpapers, seeds the default theme on accounts with
+#       none; the theme switcher's epoch-mtime preview gate is patched off and
+#       omarchy-update-available (the rpm-ostree probe for the bar widget) ships.
+#   14. Validate: every bash helper parses (menu-token and reference
 #       resolution, and the MenuModel.js check, run in the sections above).
 #
 # No Docker anywhere: podman is the container runtime, and the sudoless-docker
@@ -527,10 +532,155 @@ cp -a "$SRC"/default/plymouth/. /usr/share/plymouth/themes/omarchy/
 ## the new deployment. Do NOT run plymouth-set-default-theme in the build.
 install -D -m 0644 "$SRC/etc/plymouth/plymouthd.conf" /etc/plymouth/plymouthd.conf
 
-### Validate: every bash helper parses
+### 13. Session seed: branding, theme state, update probe
+## Accounts that predate the port miss the skel-seeded branding (fastfetch
+## falls back to its Fedora logo), and the old stripped image left a theme
+## state whose staged backgrounds hold only the placeholder omarchy-theme-bg-
+## generate drew back when the themes had no wallpapers. The theme switcher's
+## preview cache is worse: its fast-signature gate keys on directory mtimes,
+## which ostree pins to the epoch, so on an upgraded account the previews
+## never rebuild and the theme picker opens empty forever.
+##
+## A one-shot-per-account systemd user unit (wired into graphical-session.target
+## like hyprpolkitagent, gated by a marker so the work happens once) repairs
+## all of it on the next login:
+##   - branding: seed about.txt / screensaver.txt from the packaged art when
+##     absent, never clobbering a copy the user edited;
+##   - theme: seed the default theme headless when none is set, otherwise
+##     restage the current theme headless when its staged backgrounds hold
+##     only the placeholder while the packaged theme ships real wallpapers.
+##     Headless skips shell IPC and the app retints; choose_theme_background
+##     lands on the first real wallpaper because the placeholder is not in the
+##     staged list (re-selecting the same theme does not cycle);
+##   - the switcher gate is patched below, so previews rebuild on every run.
+##
+## The shell resolves the background link once, at startup, so a repair landing
+## after that read would otherwise not take effect until the next login.
+## The script ends with `omarchy-shell -q background refresh`, which makes a
+## running shell re-read the link in the same login; -q keeps it a no-op when
+## the shell is not up yet, and the shell then reads the repaired link when it
+## starts.
+##
+## omarchy-update-available: the bar's SystemUpdate widget shows its icon on
+## exit 0. rpm-ostree's upgrade --check exits 0 when an upgrade is available
+## and 77 when the deployment is unchanged -- the Bazzite stand-in for Arch's
+## pacman check.
+echo "=== installing session seed ==="
+cat > /usr/libexec/omarchy-bazzite-seed.sh <<'SEED'
+#!/bin/bash
+## One-shot-per-account repair of the Bazzite port's user state, run by
+## omarchy-bazzite-seed.service on every graphical login. The marker makes
+## the work happen once per account; see omarchy-bazzite.sh section 13 for
+## what each step fixes. Best effort: a failed step is retried at the next
+## login because the marker is only written when everything succeeded.
+
+export OMARCHY_PATH=/usr/share/omarchy
+export PATH="/usr/share/omarchy/bin:/usr/local/bin:/usr/bin:/bin"
+
+STATE_DIR="$HOME/.local/state/omarchy"
+MARKER="$STATE_DIR/bazzite-seed"
+
+[[ -e $MARKER ]] && exit 0
+mkdir -p "$STATE_DIR"
+rc=0
+
+## Branding: fastfetch reads ~/.config/omarchy/branding/about.txt and the
+## screensaver reads screensaver.txt. Skel seeds only new accounts; seed the
+## packaged art for existing ones.
+branding="$HOME/.config/omarchy/branding"
+install -d "$branding" || rc=1
+[[ -e $branding/about.txt ]] || cp "$OMARCHY_PATH/icon.txt" "$branding/about.txt" || rc=1
+[[ -e $branding/screensaver.txt ]] || cp "$OMARCHY_PATH/logo.txt" "$branding/screensaver.txt" || rc=1
+
+## Theme state. Upstream seeds it on first boot (install/user/theme.sh), which
+## the Arch-only installer runs and this port does not; without it a new
+## account has no theme at all and an upgraded account keeps the placeholder.
+mkdir -p "$HOME/.config/omarchy/themes"
+theme=$(cat "$STATE_DIR/current/theme.name" 2>/dev/null || true)
+if [[ -z $theme ]]; then
+    OMARCHY_THEME_HEADLESS=1 omarchy-theme-set "$(omarchy-theme-default)" || rc=1
+else
+    staged="$STATE_DIR/current/theme/backgrounds"
+    packaged="$OMARCHY_PATH/themes/$theme/backgrounds"
+    real_staged=""
+    while IFS= read -r -d '' f; do
+        [[ ${f##*/} == omarchy.png ]] || { real_staged=$f; break; }
+    done < <(find "$staged" -maxdepth 1 -type f -print0 2>/dev/null)
+    if [[ -z $real_staged && -d $packaged ]]; then
+        OMARCHY_THEME_HEADLESS=1 omarchy-theme-set "$theme" || rc=1
+    fi
+fi
+
+(( rc == 0 )) && touch "$MARKER"
+
+## Let a running shell re-read the background link so the repair shows in this
+## login even when the shell resolved the link before the seed finished. -q
+## makes it a no-op when the shell is not up yet; it then reads the repaired
+## link when it starts. Never holds up the login.
+if (( rc == 0 )); then
+    timeout 2 omarchy-shell -q background refresh >/dev/null 2>&1 || true
+fi
+exit 0
+SEED
+chmod 0755 /usr/libexec/omarchy-bazzite-seed.sh
+
+cat > /usr/lib/systemd/user/omarchy-bazzite-seed.service <<'UNIT'
+[Unit]
+Description=Seed Omarchy branding and theme state (Bazzite port)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/omarchy-bazzite-seed.sh
+
+[Install]
+WantedBy=graphical-session.target
+UNIT
+install -d /usr/lib/systemd/user/graphical-session.target.wants
+ln -sfn /usr/lib/systemd/user/omarchy-bazzite-seed.service \
+    /usr/lib/systemd/user/graphical-session.target.wants/omarchy-bazzite-seed.service
+
+cat > "$OMARCHY_PATH/bin/omarchy-update-available" <<'UPDATE'
+#!/bin/bash
+
+# Bazzite bridge: system updates are rpm-ostree (staged, rebooted into on
+# request). The bar's update widget shows its icon on exit 0; upgrade --check
+# exits 0 when an upgrade is available and 77 when the deployment is unchanged.
+exec rpm-ostree upgrade --check --quiet
+UPDATE
+chmod 0755 "$OMARCHY_PATH/bin/omarchy-update-available"
+ln -sfn "$OMARCHY_PATH/bin/omarchy-update-available" /usr/bin/omarchy-update-available
+
+## Theme switcher: drop the epoch-mtime preview gate. ostree pins every
+## packaged file's mtime to the epoch, so the signature the gate compares is
+## identical across image updates and previews -- rebuilt only when the cache
+## is missing -- stay stale on upgraded accounts. Rebuilding is a handful of
+## symlinks, so run it every time instead.
+python3 - <<'PY'
+import sys
+
+path = "/usr/share/omarchy/bin/omarchy-theme-switcher"
+body = open(path).read()
+marker = "Bazzite/ostree: every packaged file's mtime is the epoch"
+old = """if [[ ! -f $fast_signature_file ]] || ! cmp -s "$fast_signature_file" <(printf '%s' "$fast_signature"); then"""
+new = """## Bazzite/ostree: every packaged file's mtime is the epoch, so the mtime
+## signature above is byte-identical across image updates and the previews
+## would never be rebuilt -- on an account upgraded onto this image the theme
+## picker stays empty. Rebuild the previews on every run instead; it is only
+## a handful of symlinks.
+if true; then"""
+if marker in body:
+    print("omarchy-theme-switcher: already patched, skipping")
+elif old in body:
+    open(path, "w").write(body.replace(old, new, 1))
+    print("omarchy-theme-switcher: preview gate -> rebuild every run")
+else:
+    sys.exit("omarchy-theme-switcher: patch anchor not found")
+PY
+
+### 14. Validate: every bash helper parses
 echo "=== validating helpers ==="
 fail=0
-for f in "$OMARCHY_PATH"/bin/*; do
+for f in "$OMARCHY_PATH"/bin/* /usr/libexec/omarchy-bazzite-seed.sh; do
     [[ -f $f ]] || continue
     head -1 "$f" | grep -q 'bash' || continue
     bash -n "$f" || { echo "SYNTAX ERROR: $f" >&2; fail=1; }
