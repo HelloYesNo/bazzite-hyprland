@@ -26,7 +26,8 @@
 #      the build -- the menu never offers a broken helper.
 #   6. Patches the two vendored scripts that still name pacman/docker:
 #      omarchy-models (pkexec pacman -> pkg bridge) and
-#      omarchy-install-docker-dbs (sudo docker run -> podman run).
+#      omarchy-install-docker-dbs (sudo docker run -> podman run; skipped
+#      when the closure pruned it along with the hidden menu entries).
 #   7. Patches the Quickshell menu guard batch off pacman onto rpm/flatpak
 #      (boot-id-cached NAME snapshot + flatpak info for dotted names).
 #   8. Bundles nodejs (AI CLI npm installers) and mise (dev-env installer),
@@ -241,6 +242,7 @@ PY
 ### 7. Patch the vendored scripts that still name pacman / docker
 echo "=== patching vendored scripts ==="
 python3 - <<'PY'
+import os
 import sys
 
 path = "/usr/share/omarchy/bin/omarchy-models"
@@ -279,20 +281,24 @@ else:
     print("omarchy-models: already patched, skipping")
 
 # docker-dbs: podman is the runtime; the ports are all 127.0.0.1 above 1024,
-# so the containers run rootless. The sudoless-docker menu entries are hidden.
+# so the containers run rootless. The docker-dbs menu entries are hidden, so
+# the closure prunes this helper and the patch is skipped when it's absent.
 path = "/usr/share/omarchy/bin/omarchy-install-docker-dbs"
-body = open(path).read()
-n = body.count("sudo docker run")
-if n == 0 and "podman run" not in body:
-    sys.exit("omarchy-install-docker-dbs: no 'sudo docker run' lines found; upstream drifted")
-if n:
-    body = body.replace("sudo docker run", "podman run")
-    open(path, "w").write(body)
-    print(f"omarchy-install-docker-dbs: {n} sudo docker run -> podman run")
+if not os.path.isfile(path):
+    print("omarchy-install-docker-dbs: pruned with the hidden menu entries, skipping")
 else:
-    print("omarchy-install-docker-dbs: already patched, skipping")
-if "sudo docker" in body:
-    sys.exit("omarchy-install-docker-dbs: stray sudo docker reference remains")
+    body = open(path).read()
+    n = body.count("sudo docker run")
+    if n == 0 and "podman run" not in body:
+        sys.exit("omarchy-install-docker-dbs: no 'sudo docker run' lines found; upstream drifted")
+    if n:
+        body = body.replace("sudo docker run", "podman run")
+        open(path, "w").write(body)
+        print(f"omarchy-install-docker-dbs: {n} sudo docker run -> podman run")
+    else:
+        print("omarchy-install-docker-dbs: already patched, skipping")
+    if "sudo docker" in body:
+        sys.exit("omarchy-install-docker-dbs: stray sudo docker reference remains")
 PY
 
 ### 8. Menu guard batch off pacman
