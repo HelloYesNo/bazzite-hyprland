@@ -3,13 +3,18 @@
 
 Reads the vendored omarchy-menu.jsonc and applies an id-keyed disposition table:
   - HIDE   -> delete the whole entry line
-  - REWRITE-> field-level splice of "when"/"disabled"/"checked"/"action" within
-              the single-line entry (json.dumps escaping; insert missing fields
-              before the trailing })
+  - REWRITE-> field-level splice of "when"/"disabled"/"checked"/"action"/
+              "description" within the single-line entry (json.dumps escaping;
+              insert missing fields before the trailing })
+  - INSERT -> append brand-new entry lines (ids that do not exist upstream)
+              directly after a matching anchor line
 
 The table is keyed by menu id, not line number, so it is stable against upstream
 line drift. Entries that become empty (a header whose children are all hidden)
-are auto-hidden by MenuModel.js, so headers are not listed here.
+are auto-hidden by MenuModel.js, so headers are not listed here. MenuModel
+infers each item's parent from its id prefix and enumerates children in file
+order, so an inserted entry shows up under its prefix parent at the anchor's
+position.
 """
 import json
 import re
@@ -51,12 +56,12 @@ HIDE = {
     "update.channel", "update.channel.stable", "update.channel.rc",
     "update.channel.edge", "update.channel.dev",
     "update.kernel", "update.firmware", "update.password",
-    # install.ai.desktop -- keep only herdr
+    # install.ai.desktop -- all hidden now (installs go through bbrew)
     "install.ai.desktop.amp", "install.ai.desktop.antigravity", "install.ai.desktop.chatgpt",
     "install.ai.desktop.claude", "install.ai.desktop.grok-bot", "install.ai.desktop.hermes",
     "install.ai.desktop.lm-studio", "install.ai.desktop.openclaw", "install.ai.desktop.opencode",
     "install.ai.desktop.perplexity", "install.ai.desktop.t3-code",
-    # install.ai.cli -- keep claude/codex/opencode/copilot/kimi/qwen/ollama
+    # install.ai.cli -- all hidden now (installs go through bbrew)
     "install.ai.cli.amp", "install.ai.cli.antigravity", "install.ai.cli.crush",
     "install.ai.cli.cursor", "install.ai.cli.deepseek", "install.ai.cli.devin",
     "install.ai.cli.freebuff", "install.ai.cli.grok", "install.ai.cli.kilo",
@@ -66,7 +71,7 @@ HIDE = {
     "remove.ai.desktop.chatgpt", "remove.ai.desktop.claude", "remove.ai.desktop.grok-bot",
     "remove.ai.desktop.lm-studio", "remove.ai.desktop.openclaw", "remove.ai.desktop.opencode",
     "remove.ai.desktop.perplexity", "remove.ai.desktop.t3-code",
-    # remove.ai.cli -- keep claude/codex/copilot/kimi/ollama/opencode/qwen
+    # remove.ai.cli -- all hidden now (removals go through bbrew)
     "remove.ai.cli.amp", "remove.ai.cli.antigravity", "remove.ai.cli.crush",
     "remove.ai.cli.cursor", "remove.ai.cli.deepseek", "remove.ai.cli.devin",
     "remove.ai.cli.freebuff", "remove.ai.cli.grok", "remove.ai.cli.kilo",
@@ -94,10 +99,89 @@ HIDE = {
     "remove.dictation.voxtype",
     # remove.factory-reset -- Limine/@factory-snapshot specific
     "remove.factory-reset",
+
+    # -------------------------------------------------------------------
+    # Install/Remove redesign. bbrew (Homebrew + Flatpak TUI, via
+    # bbrew-helper) and AppImage Pool replace the per-channel package
+    # entries. Install keeps: Package (bbrew), AppImage (inserted), Web App,
+    # TUI, Style. Remove keeps: Package (bbrew), AppImage (inserted), Theme,
+    # Icons, Security (its children keep the upstream when-gates: fido2 on
+    # pam-u2f present, sshd on the service enabled). Everything else is
+    # hidden; headers auto-hide once their children are gone.
+    # -------------------------------------------------------------------
+    # install.ai.* -- AI CLIs/apps install via bbrew now
+    "install.ai.cli.claude", "install.ai.cli.codex", "install.ai.cli.copilot",
+    "install.ai.cli.kimi", "install.ai.cli.ollama", "install.ai.cli.opencode",
+    "install.ai.cli.qwen", "install.ai.desktop.herdr",
+    # install.browser.* -- browsers install via bbrew or Setup > Default >
+    # Browser (which installs on demand and sets the default in one step)
+    "install.browser.brave", "install.browser.chrome", "install.browser.chromium",
+    "install.browser.edge", "install.browser.firefox", "install.browser.zen",
+    # install.cli.github
+    "install.cli.github",
+    # install.development.* -- core toolchains (Rust, C/C++, make, cmake, gdb)
+    # are baked into the image; the rest installs via bbrew
+    "install.development.clojure", "install.development.docker-dbs",
+    "install.development.dotnet", "install.development.elixir",
+    "install.development.elixir.elixir", "install.development.elixir.phoenix",
+    "install.development.go", "install.development.java",
+    "install.development.javascript", "install.development.javascript.bun",
+    "install.development.javascript.deno", "install.development.javascript.node",
+    "install.development.ocaml", "install.development.php",
+    "install.development.php.laravel", "install.development.php.php",
+    "install.development.php.symfony", "install.development.python",
+    "install.development.rails", "install.development.rust",
+    "install.development.scala", "install.development.zig",
+    # install.editor.*
+    "install.editor.emacs", "install.editor.helix", "install.editor.sublime",
+    "install.editor.vim", "install.editor.vscode", "install.editor.zed",
+    # install.gaming.*
+    "install.gaming.epic", "install.gaming.heroic", "install.gaming.lutris",
+    "install.gaming.minecraft", "install.gaming.moonlight", "install.gaming.steam",
+    "install.gaming.vibes", "install.gaming.xbox-cloud",
+    # install.service.*
+    "install.service.1password", "install.service.bitwarden",
+    "install.service.dingtalk", "install.service.dropbox",
+    "install.service.microsoft", "install.service.notion", "install.service.signal",
+    "install.service.slack", "install.service.tailscale", "install.service.wechat",
+    # install.terminal.*
+    "install.terminal.alacritty", "install.terminal.foot", "install.terminal.kitty",
+    # remove.ai.cli.*
+    "remove.ai.cli.claude", "remove.ai.cli.codex", "remove.ai.cli.copilot",
+    "remove.ai.cli.kimi", "remove.ai.cli.ollama", "remove.ai.cli.opencode",
+    "remove.ai.cli.qwen",
+    # remove.browser.*
+    "remove.browser.brave", "remove.browser.chrome", "remove.browser.chromium",
+    "remove.browser.edge", "remove.browser.firefox", "remove.browser.zen",
+    # remove.cli.github
+    "remove.cli.github",
+    # remove.development.*
+    "remove.development.clojure",
+    "remove.development.dotnet", "remove.development.elixir",
+    "remove.development.elixir.elixir", "remove.development.elixir.phoenix",
+    "remove.development.go", "remove.development.java",
+    "remove.development.javascript", "remove.development.javascript.bun",
+    "remove.development.javascript.deno", "remove.development.javascript.node",
+    "remove.development.ocaml", "remove.development.php",
+    "remove.development.php.laravel", "remove.development.php.php",
+    "remove.development.php.symfony", "remove.development.python",
+    "remove.development.rails", "remove.development.rust",
+    "remove.development.scala", "remove.development.zig",
+    # remove.gaming.*
+    "remove.gaming.epic", "remove.gaming.heroic", "remove.gaming.lutris",
+    "remove.gaming.minecraft", "remove.gaming.moonlight", "remove.gaming.tools",
+    "remove.gaming.vibes", "remove.gaming.xbox-cloud",
+    # remove.service.*
+    "remove.service.1password", "remove.service.dropbox", "remove.service.microsoft",
+    "remove.service.ssh-agent", "remove.service.tailscale",
+    # remove.tui / remove.webapp -- TUIs and web apps are managed through
+    # bbrew now
+    "remove.tui", "remove.webapp",
 }
 
 # ---------------------------------------------------------------------------
-# REWRITE: id -> {field: new-raw-shell-value}. field in when/disabled/checked/action
+# REWRITE: id -> {field: new-raw-shell-value}. field in
+# when/disabled/checked/action/description
 # ---------------------------------------------------------------------------
 REWRITE = {}
 
@@ -106,13 +190,17 @@ def add(id, **fields):
 
 FT = "omarchy-launch-floating-terminal-with-presentation"
 
-# --- install.cli.github / remove.cli.github (gh via rpm) ---
-add("install.cli.github",
-    disabled="omarchy-pkg-present gh",
-    action="omarchy-install-app 'GitHub CLI' gh")
-add("remove.cli.github",
-    when="omarchy-pkg-present gh",
-    action=f"{FT} omarchy-pkg-remove gh")
+# --- install.package / remove.package : bbrew, the Homebrew + Flatpak TUI ---
+# bbrew-helper (Bazzite /usr/bin) sets up brew's environment, installs bbrew
+# when missing, then runs the TUI. Inside bbrew, press f to filter to the
+# installed packages; it installs and removes brew formulae/casks and flatpaks.
+BBREW = f"{FT} bbrew-helper"
+add("install.package",
+    description="Homebrew and Flatpak packages (bbrew)",
+    action=BBREW)
+add("remove.package",
+    description="Press f in bbrew to filter installed packages",
+    action=BBREW)
 
 # --- setup.default.browser.* : checked via xdg-mime, action installs flatpak + sets default ---
 BROWSERS = {
@@ -135,44 +223,6 @@ for key, (fid, name, glyph) in BROWSERS.items():
         action=(f'if omarchy-pkg-present {fid}; then {set_default}; '
                 f"else {FT} 'omarchy-pkg-add {fid} && {set_default}'; fi"))
 
-# --- install.browser.* : rpm-or-flatpak guard + flatpak install ---
-BROWSER_RPM = {  # id -> rpm name to also probe (None = flatpak-only)
-    "chromium": "chromium", "chrome": "google-chrome", "edge": "microsoft-edge-stable",
-    "brave": "brave-browser", "firefox": "firefox", "zen": None,
-}
-BROWSER_FLATPAK = {
-    "chromium": "org.chromium.Chromium", "chrome": "com.google.Chrome",
-    "edge": "com.microsoft.Edge", "brave": "com.brave.Browser",
-    "firefox": "org.mozilla.firefox", "zen": "app.zen_browser.zen",
-}
-BROWSER_NAME = {"chromium": "Chromium", "chrome": "Chrome", "edge": "Edge",
-                "brave": "Brave", "firefox": "Firefox", "zen": "Zen"}
-for key, fid in BROWSER_FLATPAK.items():
-    rpm = BROWSER_RPM[key]
-    guard = (f"omarchy-pkg-present {rpm}" if rpm else "") 
-    if rpm:
-        guard += f" || omarchy-pkg-present {fid}"
-    else:
-        guard = f"omarchy-pkg-present {fid}"
-    add(f"install.browser.{key}",
-        disabled=guard,
-        action=f"omarchy-install-app '{BROWSER_NAME[key]}' {fid}")
-    add(f"remove.browser.{key}",
-        when=guard,
-        action=f"{FT} omarchy-pkg-remove " + (f"{rpm} {fid}" if rpm else fid))
-
-# --- install.ai.cli.* : guard checks ~/.local/bin/<bin> or PATH (npm-installed) ---
-AI_CLI = {"claude": "claude", "codex": "codex", "opencode": "opencode",
-          "copilot": "copilot", "kimi": "kimi", "qwen": "qwen"}
-for key, bin in AI_CLI.items():
-    guard = f'[[ -x "$HOME/.local/bin/{bin}" ]] || omarchy-cmd-present {bin}'
-    add(f"install.ai.cli.{key}", disabled=guard)
-    add(f"remove.ai.cli.{key}", when=guard,
-        action=f"{FT} 'omarchy-remove-ai-cli {key}'")
-# ollama needs no rewrite: the shipped install action already detects the GPU
-# variant and calls omarchy-install-app (the bridge maps ollama-cuda/rocm to the
-# Fedora `ollama` rpm), and omarchy-remove-ai-ollama is vendored verbatim.
-
 # --- trigger.share.receive : LocalSend via flatpak ---
 # Same no-chaining rule: install runs the whole add-and-launch inside the
 # terminal it opens; an installed LocalSend launches directly.
@@ -182,77 +232,45 @@ add("trigger.share.receive",
             f"else {FT} 'omarchy-pkg-add org.localsend.localsend_app && "
             "(setsid uwsm-app -- flatpak run org.localsend.localsend_app >/dev/null 2>&1 &)'; fi"))
 
-# --- install.service.* : flatpak guard + omarchy-install-app ---
-SERVICES = {
-    "1password": ("com.onepassword.OnePassword", "1Password"),
-    "bitwarden": ("com.bitwarden.desktop", "Bitwarden"),
-    "dropbox":   ("com.dropbox.Client", "Dropbox"),
-    "dingtalk":  ("com.dingtalk.DingTalk", "DingTalk"),
-    "notion":    ("com.notion.app.desktop.notion", "Notion"),
-    "signal":    ("org.signal.Signal", "Signal"),
-    "slack":     ("com.slack.Slack", "Slack"),
-    "wechat":    ("com.tencent.WeChat", "WeChat"),
-}
-for key, (fid, name) in SERVICES.items():
-    add(f"install.service.{key}",
-        disabled=f"omarchy-pkg-present {fid}",
-        action=f"omarchy-install-app '{name}' {fid}")
+# ---------------------------------------------------------------------------
+# INSERT: brand-new entries that do not exist upstream, spliced in directly
+# after the anchor line. Keyed by anchor id -> list of (new_id, fields); the
+# fields dict is emitted in insertion order.
+# ---------------------------------------------------------------------------
+INSERT = {}
 
-# --- remove.service.* : flatpak/rpm-aware removal ---
-add("remove.service.1password",
-    when="omarchy-pkg-present com.onepassword.OnePassword",
-    action=f"{FT} omarchy-pkg-remove com.onepassword.OnePassword")
-add("remove.service.dropbox",
-    when="omarchy-pkg-present com.dropbox.Client",
-    action=f"{FT} omarchy-pkg-remove com.dropbox.Client")
-# The vendored omarchy-remove-service-tailscale handles the plugin, webapp and
-# user unit, so the shipped action is kept; only pkg-drop needed the bridge.
-add("remove.service.tailscale",
-    when="omarchy-pkg-present tailscale")
+def ins(anchor, new_id, **fields):
+    INSERT.setdefault(anchor, []).append((new_id, fields))
 
-# --- install.gaming.* : flatpak/rpm install via omarchy-install-app ---
-GAMING = {
-    "steam":    ("steam", "Steam"),                       # rpm name
-    "epic":     ("com.epicgames.launcher", "Epic Games"),
-    "minecraft":("com.mojang.Minecraft", "Minecraft"),
-    "moonlight":("com.moonlight_stream.Moonlight", "Moonlight"),
-    "lutris":   ("net.lutris.Lutris", "Lutris"),
-    "heroic":   ("com.heroicgameslauncher.hgl", "Heroic Games Launcher"),
-}
-for key, (target, name) in GAMING.items():
-    add(f"install.gaming.{key}",
-        disabled=f"omarchy-pkg-present {target}",
-        action=f"omarchy-install-app '{name}' {target}")
+# AppImage Pool is a manager: it browses AppImageHub and installs, launches,
+# and removes AppImages, so the install and remove entries share one action.
+# Present -> launch detached; missing -> floating terminal installs it first,
+# then launches (install-on-demand keeps the image slim).
+APPIMAGE = "io.github.prateekmedia.appimagepool"
+APPIMAGE_ACTION = (
+    f"if omarchy-pkg-present {APPIMAGE}; then "
+    f"uwsm-app -- flatpak run {APPIMAGE}; "
+    f"else {FT} 'omarchy-pkg-add {APPIMAGE} && "
+    f"(setsid uwsm-app -- flatpak run {APPIMAGE} >/dev/null 2>&1 &)'; fi"
+)
+PACKAGE_GLYPH = "\U000F08C7"   # the glyph install.package/remove.package use
 
-# --- remove.gaming.* : flatpak-aware removal ---
-REMOVE_GAMING = {
-    "epic": "com.epicgames.launcher", "minecraft": "com.mojang.Minecraft",
-    "lutris": "net.lutris.Lutris", "heroic": "com.heroicgameslauncher.hgl",
-    "moonlight": "com.moonlight_stream.Moonlight",
-}
-for key, fid in REMOVE_GAMING.items():
-    if key == "moonlight":
-        add(f"remove.gaming.{key}",
-            when=f"omarchy-pkg-present {fid}",
-            action=f"{FT} 'omarchy-pkg-remove {fid}; rm -rf \"$HOME/.config/Moonlight\"'")
-    else:
-        add(f"remove.gaming.{key}",
-            when=f"omarchy-pkg-present {fid}",
-            action=f"{FT} omarchy-pkg-remove {fid}")
-# tools: the base packages are the terra-* rpm names on Bazzite; removal is
-# tolerant (ostree layers can't always be shrunk; the script reports that).
-add("remove.gaming.tools",
-    when="omarchy-pkg-present terra-mangohud || omarchy-pkg-present terra-gamescope",
-    action=f"{FT} omarchy-pkg-remove terra-gamescope terra-mangohud")
+ins("install.package", "install.appimage",
+    icon=PACKAGE_GLYPH, label="AppImage",
+    description="AppImage Pool (install, launch, remove)",
+    action=APPIMAGE_ACTION)
+ins("remove.package", "remove.appimage",
+    icon=PACKAGE_GLYPH, label="AppImage",
+    description="AppImage Pool (install, launch, remove)",
+    action=APPIMAGE_ACTION)
 
-# --- install.editor.* : canonical rpm/flatpak guards, shipped installers ---
-# The actions stay `FT omarchy-install-editor-<x>`; the vendored overrides for
-# those four install flatpak/rpm and leave the CLI shim (code/zeditor/subl) the
-# default-editor launcher needs.
-add("install.editor.emacs", disabled="omarchy-pkg-present emacs")
-add("install.editor.vscode", disabled="omarchy-pkg-present com.visualstudio.code")
-add("install.editor.zed", disabled="omarchy-pkg-present dev.zed.Zed")
-add("install.editor.sublime", disabled="omarchy-pkg-present com.sublimehq.SublimeText")
+# VSCodium: only shown on accounts where the brew-installed codium CLI is on
+# PATH; omarchy-default-editor stores "codium" and launch-editor runs it.
+ins("setup.default.editor.vim", "setup.default.editor.codium",
+    icon="\ue8da", label="VSCodium",
+    when="omarchy-cmd-present codium",
+    checked='[[ "$(omarchy-default-editor)" == "codium" ]]',
+    action="omarchy-default-editor codium")
 
 # ---------------------------------------------------------------------------
 # Apply
@@ -262,6 +280,7 @@ FIELD_RE = {
     "disabled": r'"disabled"\s*:\s*"(?:[^"\\]|\\.)*"',
     "checked": r'"checked"\s*:\s*"(?:[^"\\]|\\.)*"',
     "action": r'"action"\s*:\s*"(?:[^"\\]|\\.)*"',
+    "description": r'"description"\s*:\s*"(?:[^"\\]|\\.)*"',
 }
 
 def set_field(line, field, value):
@@ -280,10 +299,16 @@ def main():
     with open(MENU, encoding="utf-8") as fh:
         lines = fh.read().split("\n")
 
-    out, hidden, rewritten, seen_hide, seen_rw = [], 0, 0, set(), set()
-    id_re_cache = {}
+    id_re = re.compile(r'^\s*"([A-Za-z0-9_.-]+)"\s*:')
+    # Pre-pass: every id already in the file, so INSERT can warn on collisions.
+    existing_ids = {mid for line in lines
+                    for mid in [id_re.match(line).group(1) if id_re.match(line) else None]
+                    if mid}
+
+    out, hidden, rewritten, inserted = [], 0, 0, 0
+    seen_hide, seen_rw, seen_anchor, seen_ins = set(), set(), set(), set()
     for line in lines:
-        m = re.match(r'^\s*"([A-Za-z0-9_.-]+)"\s*:', line)
+        m = id_re.match(line)
         if not m:
             out.append(line)
             continue
@@ -299,16 +324,38 @@ def main():
             out.append(newline)
             rewritten += 1
             seen_rw.add(mid)
-            continue
-        out.append(line)
+        else:
+            out.append(line)
+        if mid in INSERT:
+            seen_anchor.add(mid)
+            new_lines = []
+            for new_id, fields in INSERT[mid]:
+                if new_id in existing_ids or new_id in seen_ins:
+                    sys.stderr.write(f"WARNING: INSERT id already present, skipped: {new_id}\n")
+                    continue
+                obj = json.dumps(fields, separators=(",", ":"), ensure_ascii=False)
+                new_lines.append(f'  "{new_id}": {obj},')
+                inserted += 1
+                seen_ins.add(new_id)
+            if new_lines:
+                # The anchor is no longer the object's last member, so it needs
+                # its comma back; inserted lines carry one too -- a trailing
+                # comma before the closing brace is stripped by the JSONC
+                # parser (MenuModel.js stripJsonc), so this is always safe.
+                if not out[-1].rstrip().endswith(","):
+                    out[-1] = out[-1].rstrip() + ","
+                out.extend(new_lines)
 
     missing_hide = sorted(HIDE - seen_hide)
     missing_rw = sorted(set(REWRITE) - seen_rw)
-    sys.stderr.write(f"hidden={hidden} rewritten={rewritten} kept={len(out)}\n")
+    missing_ins = sorted(set(INSERT) - seen_anchor)
+    sys.stderr.write(f"hidden={hidden} rewritten={rewritten} inserted={inserted} kept={len(out)}\n")
     if missing_hide:
         sys.stderr.write("WARNING: HIDE ids not found in menu: " + ", ".join(missing_hide) + "\n")
     if missing_rw:
         sys.stderr.write("WARNING: REWRITE ids not found in menu: " + ", ".join(missing_rw) + "\n")
+    if missing_ins:
+        sys.stderr.write("WARNING: INSERT anchors not found in menu: " + ", ".join(missing_ins) + "\n")
 
     with open(MENU, "w", encoding="utf-8") as fh:
         fh.write("\n".join(out))

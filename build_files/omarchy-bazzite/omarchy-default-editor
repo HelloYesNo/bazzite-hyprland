@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # omarchy:summary=Set the default editor used by omarchy-launch-editor
-# omarchy:args=[plain|code|cursor|zed|sublime_text|helix|vim|emacs|nvim]
+# omarchy:args=[plain|code|cursor|zed|sublime_text|helix|vim|emacs|nvim|codium]
 # omarchy:examples=omarchy default editor | omarchy default editor plain | omarchy default editor helix
 
 installing=false
@@ -34,8 +34,9 @@ helix) selection="helix"; editor="helix"; name="Helix"; glyph= ;;
 vim) selection="vim"; editor="vim"; name="Vim"; glyph= ;;
 emacs) selection="emacs"; editor="emacs"; name="Emacs"; glyph= ;;
 nvim) selection="nvim"; editor="nvim"; name="Neovim"; glyph= ;;
+codium) selection="codium"; editor="codium"; name="VSCodium"; glyph= ;;
 *)
-  echo "Usage: omarchy-default-editor <plain|code|cursor|zed|sublime_text|helix|vim|emacs|nvim>"
+  echo "Usage: omarchy-default-editor <plain|code|cursor|zed|sublime_text|helix|vim|emacs|nvim|codium>"
   exit 1
   ;;
 esac
@@ -67,6 +68,7 @@ SHIM
     vim) echo "Installing $name..."; omarchy-pkg-add vim ;;
     emacs) omarchy-install-editor-emacs ;;
     nvim) echo "Installing $name..."; omarchy-pkg-add neovim ;;
+    codium) echo "VSCodium is not installed; install it via brew first (bbrew)" >&2; exit 1 ;;
     esac || exit 1
   fi
 fi

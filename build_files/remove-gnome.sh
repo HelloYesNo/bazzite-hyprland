@@ -41,8 +41,13 @@ fi
 ## requires nautilus-python, which needs the nautilus-extensions library. Only
 ## the nautilus app itself goes. tecla (Deck on-screen keyboard) and zenity
 ## (used by scripts) are kept too.
+## xdg-desktop-portal-gnome is an inert GNOME portal backend: nothing requires
+## it and it never activates under Hyprland (the file/open dialogs are served by
+## the gtk and hyprland portals, plus Folio's own chooser backend), so it goes as
+## plain GNOME bloat. The gtk/hyprland portal packages are separate and stay.
 APP_PKGS="nautilus papers-previewer papers-nautilus papers-thumbnailer \
-          gnome-disk-utility epiphany-runtime gnome-color-manager yelp"
+          gnome-disk-utility epiphany-runtime gnome-color-manager yelp \
+          xdg-desktop-portal-gnome"
 
 APP_INSTALLED=""
 for p in $APP_PKGS; do
