@@ -20,6 +20,8 @@
 #                     bindings shell out to omarchy-* helpers; shipping a subset
 #                     without them means keybinds fail on the pressing hand.
 #                     The set is computed here as a dependency closure.
+#   icons/**          the built-in icon sets (omarchy-icons-* / icon switcher)
+#   icon.txt, logo.txt packaged branding art (About box, screensaver, logo)
 #   docs/menu.md, LICENSE
 #
 # Vendored alongside: shell/ (the Quickshell desktop, run by quickshell 0.3.2
@@ -43,8 +45,13 @@ OMARCHY_PATH=/usr/share/omarchy
 WORK=/tmp/omarchy-build
 rm -rf "$OMARCHY_PATH" "$WORK"
 mkdir -p "$WORK"
+## Pin the release digest: a moved tag or a swapped CDN archive fails the build
+## instead of silently changing what gets vendored.
+OMARCHY_SHA256=41ba6ae324763b6b2444b82bd7b8f7aac788721e8bbfbb6093d7a59c2dc77bbd
 curl -fsSL "https://github.com/basecamp/omarchy/archive/refs/tags/${OMARCHY_VERSION}.tar.gz" \
-    | tar xz -C "$WORK" --strip-components=1
+    -o "$WORK/omarchy.tar.gz"
+echo "${OMARCHY_SHA256}  ${WORK}/omarchy.tar.gz" | sha256sum -c -
+tar xzf "$WORK/omarchy.tar.gz" -C "$WORK" --strip-components=1
 SRC=$WORK
 [[ -d $SRC/default ]] || { echo "omarchy source not found in $SRC"; exit 1; }
 
@@ -53,7 +60,13 @@ mkdir -p "$OMARCHY_PATH"
 ## omarchy-theme-set-browser and omarchy-install-browser-extensions source;
 ## without it every theme switch fails at the browser step. The tree is inert
 ## data (only sourced on demand), so vendoring the whole directory is safe.
-cp -a "$SRC/default" "$SRC/config" "$SRC/bin" "$SRC/themes" "$SRC/docs" "$SRC/shell" "$SRC/install" "$SRC/LICENSE" "$OMARCHY_PATH"/ 2>/dev/null || true
+## icons/ backs the icon-set switcher (omarchy-theme-set-icons, omarchy-icons-*);
+## icon.txt/logo.txt are the packaged branding art the About box and the
+## screensaver copy from (omarchy-branding-about/-screensaver, omarchy-show-logo).
+## No 2>/dev/null || true masking: every source above must exist, and a missing
+## one is a build failure, not a silently thinner image.
+cp -a "$SRC/default" "$SRC/config" "$SRC/bin" "$SRC/themes" "$SRC/docs" "$SRC/shell" "$SRC/install" \
+    "$SRC/icons" "$SRC/icon.txt" "$SRC/logo.txt" "$SRC/LICENSE" "$OMARCHY_PATH"/
 
 ### Strip what is not needed for the config-only subset
 # Theme previews are ~6 MB of PNG; the config only reads colors.toml and
@@ -98,6 +111,14 @@ for sub in (("default", "hypr"), ("config", "hypr"), ("shell",)):
                 with open(os.path.join(dirpath, name), errors="ignore") as fh:
                     lua_refs |= set(re.findall(r"\b(omarchy-[a-z0-9-]+)", fh.read()))
 seed |= lua_refs & have
+## The fastfetch config (wired to /etc/fastfetch/config.jsonc by
+## omarchy-bazzite.sh) runs helpers by bare name, but the JSONC is not a seed
+## scanned above, so the ones it needs that the config closure misses get
+## pruned; seed them here. (omarchy-version/-channel are already reachable
+## through other helpers.) omarchy-version-branch exits 1 on a packaged
+## install, exactly as upstream does -- its fastfetch row stays hidden.
+seed |= {"omarchy-branding-about-cpu", "omarchy-version-branch",
+         "omarchy-version-pkgs"} & have
 
 seen, frontier = set(seed), set(seed)
 for _ in range(4):
@@ -318,6 +339,14 @@ cp "$OMARCHY_PATH"/config/hypr/hyprland.lua \
    "$OMARCHY_PATH"/config/hypr/autostart.lua \
    /etc/skel/.config/hypr/
 cp -a "$OMARCHY_PATH"/config/omarchy/. /etc/skel/.config/omarchy/
+
+## Branding: fastfetch's logo and the screensaver read these user files; seed
+## them from the packaged art so a fresh account starts with the Omarchy look
+## (omarchy-branding-about/-screensaver reset them; existing accounts get a
+## one-liner in the handoff notes).
+mkdir -p /etc/skel/.config/omarchy/branding
+cp "$OMARCHY_PATH/icon.txt" /etc/skel/.config/omarchy/branding/about.txt
+cp "$OMARCHY_PATH/logo.txt" /etc/skel/.config/omarchy/branding/screensaver.txt
 
 ## Omarchy's preinstalled-app bindings (calculator, Obsidian, tmux, ...) point
 ## at apps this image does not ship; disable just those, keep the rest.

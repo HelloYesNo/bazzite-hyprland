@@ -32,13 +32,20 @@
 # 2021, so it is fine).
 set -ouex pipefail
 
-OMACUT_REF=${OMACUT_REF:-v0.8.4}
-OMAVIEW_REF=${OMAVIEW_REF:-v0.1.2}
-OMAWRITE_REF=${OMAWRITE_REF:-v0.7.9}
-OMACALC_REF=${OMACALC_REF:-v0.4.2}
-PLAIN_REF=${PLAIN_REF:-v0.4.2}
-OMASCREENSAVER_REF=${OMASCREENSAVER_REF:-v1.3.1}
+### Pinned sources. Each SHA is the commit its tagged release pointed at when
+### this file was written (omacut v0.8.4, omaview v0.1.2, omawrite v0.7.9,
+### omacalc v0.4.2, plain v0.4.2, omarchy-screensaver v1.3.1 -- an annotated
+### tag, so this is its peeled commit). The git fetches go by commit, not tag:
+### a moved tag or a rewritten history fails the build instead of silently
+### changing what ships. task-manager is a release tarball, pinned by digest.
+OMACUT_SHA=${OMACUT_SHA:-d222d31079f3dc28052739dc248fc044237b6880}
+OMAVIEW_SHA=${OMAVIEW_SHA:-4cd158ea43a6e63ae37d69fdc286fda03c5e7902}
+OMAWRITE_SHA=${OMAWRITE_SHA:-7c794f283dbbc938677c073493b050d52c4284ca}
+OMACALC_SHA=${OMACALC_SHA:-e43fd0ac47d17a8fccd005754d7c9423a2cad9a8}
+PLAIN_SHA=${PLAIN_SHA:-7ad163e1d9832b903ed9a7267265b42674951d6a}
+OMASCREENSAVER_SHA=${OMASCREENSAVER_SHA:-b3026b63999908bf424eae62194aa95df5e4d24c}
 OMATASKMANAGER_REF=${OMATASKMANAGER_REF:-v0.1.1}
+OMATASKMANAGER_SHA256=${OMATASKMANAGER_SHA256:-172fcf67770d3a67783907d5451c8e5f2fb38992d4ee2ea8a397a59d15b4b1c0}
 
 ### Build deps
 ## Qt: base (Core/Gui/Network/Concurrent/Widgets/PrintSupport/DBus/Test),
@@ -81,12 +88,15 @@ export CARGO_HOME="$WORK/cargo-home"
 ## executables (they need Qt6::Test), which we skip -- configure still sees the
 ## Test component (qt6-qtbase-devel provides it) but the tests are not compiled
 ## or installed. asset_dir is where each repo keeps its icon/desktop files.
-## build_qt_app <name> <ref> <asset_dir> [extra_license_relpath]
+## build_qt_app <name> <commit-sha> <asset_dir> [extra_license_relpath]
 ## asset_dir is where the repo keeps its icon/desktop; extra_license_relpath is
 ## an optional second licence file to ship (omawrite bundles an OFL font).
 build_qt_app() {
-    local name=$1 ref=$2 asset_dir=$3 extra_license=${4:-}
-    git clone --depth 1 --branch "$ref" "https://github.com/omacom/$name" "$WORK/$name"
+    local name=$1 sha=$2 asset_dir=$3 extra_license=${4:-}
+    git init -q "$WORK/$name"
+    git -C "$WORK/$name" remote add origin "https://github.com/omacom/$name"
+    git -C "$WORK/$name" fetch -q --depth 1 origin "$sha"
+    git -C "$WORK/$name" checkout -q FETCH_HEAD
     cmake -S "$WORK/$name" -B "$WORK/$name/build" -DCMAKE_BUILD_TYPE=Release >/dev/null
     cmake --build "$WORK/$name/build" --target "$name" -j"$(nproc)"
     install -Dm755 "$WORK/$name/build/$name" "/usr/bin/$name"
@@ -105,18 +115,20 @@ build_qt_app() {
 
 ## omacut, omawrite and plain keep their icon/desktop under pkgbuild/; omaview
 ## under share/.
-build_qt_app omacut   "$OMACUT_REF"   pkgbuild
-build_qt_app omaview  "$OMAVIEW_REF"  share
-build_qt_app omawrite "$OMAWRITE_REF" pkgbuild fonts/OFL.txt
-build_qt_app omacalc  "$OMACALC_REF"  pkgbuild fonts/OFL.txt
-build_qt_app plain    "$PLAIN_REF"    pkgbuild
+build_qt_app omacut   "$OMACUT_SHA"   pkgbuild
+build_qt_app omaview  "$OMAVIEW_SHA"  share
+build_qt_app omawrite "$OMAWRITE_SHA" pkgbuild fonts/OFL.txt
+build_qt_app omacalc  "$OMACALC_SHA"  pkgbuild fonts/OFL.txt
+build_qt_app plain    "$PLAIN_SHA"    pkgbuild
 
 ### ---- omarchy-screensaver (Rust) -----------------------------------------
 ## omarchy-launch-screensaver (vendored in the Omarchy config) execs
 ## /usr/lib/omarchy-screensaver/omarchy-screensaver, so install the cargo binary
 ## there. Edition 2024 needs rustc >= 1.85; Fedora ships 1.100.
-git clone --depth 1 --branch "$OMASCREENSAVER_REF" \
-    https://github.com/omacom/omarchy-screensaver "$WORK/screensaver"
+git init -q "$WORK/screensaver"
+git -C "$WORK/screensaver" remote add origin https://github.com/omacom/omarchy-screensaver
+git -C "$WORK/screensaver" fetch -q --depth 1 origin "$OMASCREENSAVER_SHA"
+git -C "$WORK/screensaver" checkout -q FETCH_HEAD
 cd "$WORK/screensaver"
 export CARGO_TARGET_DIR="$WORK/screensaver/target"
 cargo build --release --locked
@@ -136,6 +148,7 @@ TM_VER=${OMATASKMANAGER_REF#v}
 curl -sL --fail \
     "https://github.com/tcballard/omarchy-task-manager/releases/download/$OMATASKMANAGER_REF/omarchy-task-manager-$TM_VER.tar.gz" \
     -o "$WORK/task-manager.tar.gz"
+echo "${OMATASKMANAGER_SHA256}  $WORK/task-manager.tar.gz" | sha256sum -c -
 tar xzf "$WORK/task-manager.tar.gz" -C "$WORK"
 cd "$WORK/omarchy-task-manager-$TM_VER"
 cmake -S . -B build -G Ninja \

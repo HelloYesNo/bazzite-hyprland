@@ -46,7 +46,7 @@ cliamp-install:
     install -m755 "$tmp/$asset" "$HOME/.local/bin/cliamp"
     echo "cliamp ${ver} installed to ~/.local/bin/cliamp"
     command -v ffmpeg    >/dev/null 2>&1 || echo "note: cliamp plays audio through ffmpeg, which is not on PATH -- install it for full playback"
-    command -v yt-dlp    >/dev/null 2>&1 || echo "note: for video audio cliamp wants yt-dlp -- install it with your package manager (e.g. brew install yt-dlp)"
+    command -v yt-dlp    >/dev/null 2>&1 || echo "note: for video audio cliamp wants yt-dlp -- install it with rpm-ostree (e.g. rpm-ostree install yt-dlp, then reboot)"
 
 # Remove the cliamp binary installed by cliamp-install.
 [group("omarchy")]

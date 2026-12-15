@@ -17,7 +17,8 @@
 #   3. Rewrites the vendored menu to its Bazzite dispositions (id-keyed: HIDE
 #      deletes the entry, REWRITE splices action/when/disabled/checked).
 #   4. Vendors the whole applications/ dir (webapp launchers route through the
-#      shipped omarchy-launch-webapp).
+#      shipped omarchy-launch-webapp), and drops the dead HEY/Zoom/Herdr
+#      launchers (region lists + desktop files + icons).
 #   5. Re-vendors every omarchy-* helper the FINAL menu (plus the explicit
 #      seeds Panel.qml and the terminal bindings reach) transitively needs,
 #      with an EXCLUDE list of Arch-only dead paths (boot control, factory
@@ -30,9 +31,15 @@
 #      (boot-id-cached NAME snapshot + flatpak info for dotted names).
 #   8. Bundles nodejs (AI CLI npm installers) and mise (dev-env installer),
 #      sha256-pinned.
-#   9. Re-runs the PATH symlink loop for everything new, then validates:
-#      every menu token resolves, every reachable helper's references resolve,
-#      every bash helper parses, MenuModel.js passes node --check.
+#   9. Re-runs the PATH symlink loop for everything new.
+#   10. Menu root escalation: installs upstream's sudoers.d grants and the
+#       tmpfiles boot-cleanup rule, relaxes the sudo script's libalpm hook
+#       check, and enables hyprpolkitagent so pkexec calls get a dialog.
+#   11. fastfetch: vendored config + alias override over Bazzite's, ostree
+#       patches for the pacman-dependent version helpers, version file.
+#   12. Plymouth: script plugin package, omarchy theme, plymouthd.conf.
+#   13. Validate: every bash helper parses (menu-token and reference
+#       resolution, and the MenuModel.js check, run in the sections above).
 #
 # No Docker anywhere: podman is the container runtime, and the sudoless-docker
 # menu entries are hidden by the rewrite.
@@ -56,8 +63,12 @@ SRC="$WORK/omarchy-src"
 mkdir -p "$SRC"
 
 ### Fetch the upstream tarball (re-vendor + patch source)
+## Same pinned digest the install step verified; a moved tag fails here too.
 echo "=== fetching omarchy ${OMARCHY_VERSION} ==="
-curl -fsL "$OMARCHY_TARBALL_URL" | tar -xz --strip-components=1 -C "$SRC"
+OMARCHY_SHA256=41ba6ae324763b6b2444b82bd7b8f7aac788721e8bbfbb6093d7a59c2dc77bbd
+curl -fsL "$OMARCHY_TARBALL_URL" -o "$WORK/omarchy.tar.gz"
+echo "${OMARCHY_SHA256}  ${WORK}/omarchy.tar.gz" | sha256sum -c -
+tar -xzf "$WORK/omarchy.tar.gz" --strip-components=1 -C "$SRC"
 [[ -d $SRC/bin ]] || { echo "tarball bin/ missing" >&2; exit 1; }
 
 ### 1. Bridges and overrides first, so the closure below sees the real refs
@@ -98,6 +109,21 @@ python3 "$BAZZITE_DIR/menu-rewrite.py" "$MENU"
 echo "=== vendoring applications/ ==="
 mkdir -p "$OMARCHY_PATH/applications"
 cp -a "$SRC/applications/." "$OMARCHY_PATH/applications/"
+
+## HEY/Zoom/Herdr have no install path on this image: no flatpak or rpm, and
+## their desktop files' Exec targets (omarchy-webapp-handler-hey/-zoom,
+## omarchy-launch-terminal-herdr) do not exist either. Drop them from the
+## region launcher lists and delete the dead desktop files + icons. The menu
+## never reaches them: the HEY CLI entries are gated off, and the Herdr desktop
+## entry installs via its own official installer, not these files.
+sed -i '/^Herdr$/d; /^HEY$/d; /^Zoom$/d' \
+    "$OMARCHY_PATH"/default/regions/global/applications \
+    "$OMARCHY_PATH"/default/regions/cn/applications
+rm -f "$OMARCHY_PATH"/applications/Herdr.desktop \
+      "$OMARCHY_PATH"/applications/HEY.desktop \
+      "$OMARCHY_PATH"/applications/Zoom.desktop \
+      "$OMARCHY_PATH"/applications/icons/HEY.png \
+      "$OMARCHY_PATH"/applications/icons/Zoom.png
 
 ### 5. nodejs + npm for the AI CLI installers (they npm-install to ~/.local at runtime)
 ## Fedora splits npm out of the nodejs package: nodejs is just /usr/bin/node,
@@ -300,6 +326,197 @@ for f in "$OMARCHY_PATH"/bin/*; do
     [[ -e $dest || -L $dest ]] && rm -f "$dest"
     ln -s "$f" "$dest"
 done
+
+### 10. Menu root escalation
+## Menu root actions take two routes upstream: passwordless sudo grants for
+## exact-argument commands (etc/sudoers.d) and polkit dialogs for the rest.
+## Vendor both -- without them a menu click dead-ends on an unattended root
+## action (sudo refuses without a tty, pkexec finds no agent to ask).
+echo "=== installing sudoers grants + polkit agent ==="
+mkdir -p /etc/sudoers.d /etc/tmpfiles.d
+for f in "$SRC"/etc/sudoers.d/*; do
+    install -m 0440 -o root -g root "$f" /etc/sudoers.d/
+done
+## Boot-time sweep of temporary grants: omarchy-sudo-passwordless's expiry
+## timers do not survive a reboot, so early boot removes leftover grants. Its
+## verify_boot_cleanup() demands this exact file.
+install -m 0644 -o root -g root \
+    "$SRC/etc/tmpfiles.d/omarchy-nopasswd-sudo.conf" \
+    /etc/tmpfiles.d/omarchy-nopasswd-sudo.conf
+## A syntax error here would break sudo for the whole system; validate.
+## visudo -c parses /etc/sudoers and everything it includes, so it covers the
+## fragments just installed. The includedir line is what makes sudo load
+## sudoers.d at all; fail loudly if this image's sudo lacks it.
+grep -qE 'includedir[[:space:]]+/etc/sudoers\.d' /etc/sudoers || {
+    echo "!! /etc/sudoers has no includedir for /etc/sudoers.d -- grants would be dead" >&2
+    exit 1
+}
+if command -v visudo >/dev/null 2>&1; then
+    visudo -c >/dev/null && echo "sudoers: syntax ok"
+fi
+## polkit: hyprpolkitagent is installed by hyprland-install.sh but nothing
+## starts it; enable it into the graphical session so pkexec calls get a
+## password dialog instead of failing unattended.
+install -d /usr/lib/systemd/user/graphical-session.target.wants
+ln -sfn /usr/lib/systemd/user/hyprpolkitagent.service \
+    /usr/lib/systemd/user/graphical-session.target.wants/hyprpolkitagent.service
+## Temporary grants gate on a libalpm hook that only exists on Arch. On ostree
+## package changes go through rpm-ostree and only apply on reboot, where the
+## tmpfiles rule above already sweeps stale grants -- skip the hook check when
+## pacman is absent.
+python3 - <<'PY'
+import sys
+
+path = "/usr/share/omarchy/bin/omarchy-sudo-passwordless"
+body = open(path).read()
+old = """  verify_root_path "$PACKAGE_HOOK" || return 1
+  hook=$(/usr/bin/cat -- "$PACKAGE_HOOK") || return 1
+  [[ $hook == '[Trigger]
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = omarchy-settings
+Target = omarchy-settings-dev
+
+[Action]
+Description = Revoking temporary Omarchy sudo grants before settings changes...
+When = PreTransaction
+Exec = /usr/bin/omarchy-sudo-passwordless __package-removing
+AbortOnFail' ]]
+}"""
+new = """  # Bazzite/ostree: no pacman transaction can run, so there is no libalpm hook
+  # to check. rpm-ostree changes only apply on reboot, where the tmpfiles rule
+  # sweeps leftover grants; the boot-cleanup file checked above is the whole
+  # guarantee here.
+  if [[ -e /usr/bin/pacman ]]; then
+    verify_root_path "$PACKAGE_HOOK" || return 1
+    hook=$(/usr/bin/cat -- "$PACKAGE_HOOK") || return 1
+    [[ $hook == '[Trigger]
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = omarchy-settings
+Target = omarchy-settings-dev
+
+[Action]
+Description = Revoking temporary Omarchy sudo grants before settings changes...
+When = PreTransaction
+Exec = /usr/bin/omarchy-sudo-passwordless __package-removing
+AbortOnFail' ]]
+  fi
+}"""
+## NB: the hook comparison's quoted content must stay at column 0 -- it is
+## matched byte-for-byte against the hook file, and indenting it inside the
+## if-block would silently break the comparison on Arch.
+if old in body:
+    open(path, "w").write(body.replace(old, new, 1))
+    print("omarchy-sudo-passwordless: libalpm hook check gated on pacman")
+elif "if [[ -e /usr/bin/pacman ]]; then" in body:
+    print("omarchy-sudo-passwordless: already patched, skipping")
+else:
+    sys.exit("omarchy-sudo-passwordless: patch anchor not found")
+PY
+
+### 11. fastfetch: the Omarchy system-info look
+## Upstream's config shells out to the omarchy-* helpers by bare name; the
+## install step seeds the three it needs beyond the config closure. Bazzite
+## aliases fastfetch to its own pinned config, so override the alias for login
+## shells (this file sorts after bazzite-neofetch.sh: b < o), and ship the
+## config where fastfetch's system fallback finds it (/etc/fastfetch is listed
+## by --list-config-paths).
+echo "=== fastfetch config + helper patches ==="
+install -D -m 0644 "$SRC/etc/fastfetch/config.jsonc" /etc/fastfetch/config.jsonc
+## omarchy-version's pacman query cannot run here; the build writes the
+## vendored version for it to print instead.
+printf '%s\n' "${OMARCHY_VERSION#v}" > "$OMARCHY_PATH/version"
+cat > /etc/profile.d/omarchy-fastfetch.sh <<'EOF'
+# Omarchy's fastfetch config over Bazzite's alias (this file sorts after
+# bazzite-neofetch.sh, so this alias wins in login shells). The helper tree
+# joins PATH: the config calls the omarchy-* helpers by bare name (the
+# /usr/bin symlinks already cover them; this is belt-and-braces).
+alias fastfetch='/usr/bin/fastfetch --color $(/usr/libexec/bazzite-bling-fastfetch) -c /etc/fastfetch/config.jsonc'
+export PATH="/usr/share/omarchy/bin:$PATH"
+EOF
+chmod 0644 /etc/profile.d/omarchy-fastfetch.sh
+python3 - <<'PY'
+import sys
+
+def patch(path, old, new, marker):
+    body = open(path).read()
+    if old in body:
+        open(path, "w").write(body.replace(old, new, 1))
+        print(f"{path.rsplit('/', 1)[-1]}: patched")
+    elif marker in body:
+        print(f"{path.rsplit('/', 1)[-1]}: already patched, skipping")
+    else:
+        sys.exit(f"{path}: patch anchor not found")
+
+# omarchy-version: packaged installs read the version from pacman.
+patch(
+    "/usr/share/omarchy/bin/omarchy-version",
+    """# The edge channel installs omarchy-dev instead of omarchy, so check both.
+for package in omarchy-dev omarchy; do""",
+    """# Bazzite/ostree: no pacman package query; the build writes the vendored
+# version into $OMARCHY_PATH/version instead.
+if [[ ! -e /usr/bin/pacman ]]; then
+  [[ -s $omarchy_path/version ]] || exit 1
+  cat "$omarchy_path/version"
+  exit 0
+fi
+
+# The edge channel installs omarchy-dev instead of omarchy, so check both.
+for package in omarchy-dev omarchy; do""",
+    "OMARCHY_PATH/version",
+)
+
+# omarchy-version-channel: reads the Arch mirrorlist; this image tracks stable.
+patch(
+    "/usr/share/omarchy/bin/omarchy-version-channel",
+    """# Arch Linux ARM's mirrors are the same hosts with an arm- prefix.""",
+    """# Bazzite/ostree: there is no pacman mirrorlist; this image tracks stable.
+if [[ ! -e /usr/bin/pacman ]]; then
+  echo stable
+  exit 0
+fi
+
+# Arch Linux ARM's mirrors are the same hosts with an arm- prefix.""",
+    "no pacman mirrorlist",
+)
+
+# omarchy-version-pkgs: reads /var/log/pacman.log; on ostree report the booted
+# deployment's timestamp -- the last time the running system actually changed.
+patch(
+    "/usr/share/omarchy/bin/omarchy-version-pkgs",
+    r"""upgraded=$(grep upgraded /var/log/pacman.log | tail -1 | sed -E 's/\[([^]]+)\].*/\1/')""",
+    """if [[ ! -e /usr/bin/pacman ]]; then
+  # rpm-ostree timestamps are epoch seconds. deployments[0] is the newest,
+  # which may be a staged update not yet rebooted into, so select the booted
+  # deployment explicitly.
+  upgraded=$(rpm-ostree status --json | jq -r '.deployments[] | select(.booted) | .timestamp' | head -1) || upgraded=""
+  [[ -n $upgraded && $upgraded != null ]] || exit 1
+  upgraded=$(date -d "@$upgraded" +"%Y-%m-%d %H:%M:%S")
+else
+  upgraded=$(grep upgraded /var/log/pacman.log | tail -1 | sed -E 's/\\[([^]]+)\\].*/\\1/')
+fi""",
+    "select(.booted)",
+)
+PY
+
+### 12. Plymouth: the Omarchy boot splash
+## The omarchy theme is a script theme: it needs plymouth's script plugin
+## (/usr/lib64/plymouth/script.so), which ships in its own package. dracut's
+## plymouth-populate-initrd bundles the configured theme and the plugin module
+## into the initrd and fails outright if the module is missing, so the package
+## goes in before the theme lands. rpm-ostree only regenerates the initrd on
+## kernel changes and the kernel is unchanged here, so the handoff notes carry
+## the one-time `sudo dracut -f` that makes the splash appear.
+echo "=== installing Plymouth omarchy theme ==="
+dnf5 install -y --setopt=install_weak_deps=False plymouth-plugin-script
+mkdir -p /usr/share/plymouth/themes/omarchy
+cp -a "$SRC"/default/plymouth/. /usr/share/plymouth/themes/omarchy/
+## Theme selection. /etc is the deployment's etc subvolume, so this lands with
+## the new deployment. Do NOT run plymouth-set-default-theme in the build.
+install -D -m 0644 "$SRC/etc/plymouth/plymouthd.conf" /etc/plymouth/plymouthd.conf
 
 ### Validate: every bash helper parses
 echo "=== validating helpers ==="
