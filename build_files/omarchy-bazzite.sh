@@ -343,17 +343,18 @@ done
 install -m 0644 -o root -g root \
     "$SRC/etc/tmpfiles.d/omarchy-nopasswd-sudo.conf" \
     /etc/tmpfiles.d/omarchy-nopasswd-sudo.conf
-## A syntax error here would break sudo for the whole system; validate.
-## visudo -c parses /etc/sudoers and everything it includes, so it covers the
-## fragments just installed. The includedir line is what makes sudo load
-## sudoers.d at all; fail loudly if this image's sudo lacks it.
+## The includedir line is what makes sudo load sudoers.d at all; fail loudly
+## if this image's sudo lacks it. visudo -c then parses /etc/sudoers and
+## everything it includes -- i.e. the fragments just installed. A syntax error
+## would break sudo for the whole system, so a failed check fails the build.
+## (visudo ships with sudo, which is in the base image; no command -v guard --
+## a missing visudo must fail here, not silently skip the validation.)
 grep -qE 'includedir[[:space:]]+/etc/sudoers\.d' /etc/sudoers || {
     echo "!! /etc/sudoers has no includedir for /etc/sudoers.d -- grants would be dead" >&2
     exit 1
 }
-if command -v visudo >/dev/null 2>&1; then
-    visudo -c >/dev/null && echo "sudoers: syntax ok"
-fi
+visudo -c >/dev/null || { echo "!! sudoers syntax check failed" >&2; exit 1; }
+echo "sudoers: syntax ok"
 ## polkit: hyprpolkitagent is installed by hyprland-install.sh but nothing
 ## starts it; enable it into the graphical session so pkexec calls get a
 ## password dialog instead of failing unattended.
@@ -420,20 +421,24 @@ PY
 ### 11. fastfetch: the Omarchy system-info look
 ## Upstream's config shells out to the omarchy-* helpers by bare name; the
 ## install step seeds the three it needs beyond the config closure. Bazzite
-## aliases fastfetch to its own pinned config, so override the alias for login
-## shells (this file sorts after bazzite-neofetch.sh: b < o), and ship the
-## config where fastfetch's system fallback finds it (/etc/fastfetch is listed
-## by --list-config-paths).
+## aliases all three spellings (neofetch/neowofetch/fastfetch) to its own
+## pinned config, so override all three for login shells (this file sorts
+## after bazzite-neofetch.sh: b < o), and ship the config where fastfetch's
+## system fallback finds it (/etc/fastfetch is listed by --list-config-paths).
 echo "=== fastfetch config + helper patches ==="
 install -D -m 0644 "$SRC/etc/fastfetch/config.jsonc" /etc/fastfetch/config.jsonc
 ## omarchy-version's pacman query cannot run here; the build writes the
 ## vendored version for it to print instead.
 printf '%s\n' "${OMARCHY_VERSION#v}" > "$OMARCHY_PATH/version"
 cat > /etc/profile.d/omarchy-fastfetch.sh <<'EOF'
-# Omarchy's fastfetch config over Bazzite's alias (this file sorts after
-# bazzite-neofetch.sh, so this alias wins in login shells). The helper tree
-# joins PATH: the config calls the omarchy-* helpers by bare name (the
-# /usr/bin symlinks already cover them; this is belt-and-braces).
+# Omarchy's fastfetch config over Bazzite's aliases (this file sorts after
+# bazzite-neofetch.sh, so these win in login shells). All three spellings get
+# the Omarchy look with Bazzite's accent color, mirroring Bazzite's own file,
+# which defines the same alias three times. The helper tree joins PATH: the
+# config calls the omarchy-* helpers by bare name (the /usr/bin symlinks
+# already cover them; this is belt-and-braces).
+alias neofetch='/usr/bin/fastfetch --color $(/usr/libexec/bazzite-bling-fastfetch) -c /etc/fastfetch/config.jsonc'
+alias neowofetch='/usr/bin/fastfetch --color $(/usr/libexec/bazzite-bling-fastfetch) -c /etc/fastfetch/config.jsonc'
 alias fastfetch='/usr/bin/fastfetch --color $(/usr/libexec/bazzite-bling-fastfetch) -c /etc/fastfetch/config.jsonc'
 export PATH="/usr/share/omarchy/bin:$PATH"
 EOF
@@ -442,12 +447,16 @@ python3 - <<'PY'
 import sys
 
 def patch(path, old, new, marker):
+    ## Marker FIRST: every `old` anchor below is a verbatim substring of its
+    ## `new` (the patch re-emits the anchor inside the new block), so an
+    ## old-first check would re-apply on a re-run instead of skipping. The
+    ## marker appears only in `new`, never in the pristine upstream file.
     body = open(path).read()
-    if old in body:
+    if marker in body:
+        print(f"{path.rsplit('/', 1)[-1]}: already patched, skipping")
+    elif old in body:
         open(path, "w").write(body.replace(old, new, 1))
         print(f"{path.rsplit('/', 1)[-1]}: patched")
-    elif marker in body:
-        print(f"{path.rsplit('/', 1)[-1]}: already patched, skipping")
     else:
         sys.exit(f"{path}: patch anchor not found")
 
