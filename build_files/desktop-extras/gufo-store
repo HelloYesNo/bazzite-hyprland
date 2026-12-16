@@ -88,10 +88,24 @@ gufo-store -- model store: run downloaded GGUF models with gufo or Unsloth Studi
       --threads N         llama.cpp: CPU threads (0 = auto)
       --speculative MODE  gufo: dflash2|mtp|off (model defaults kept when unset)
       --reasoning-budget N  gufo: reasoning tokens before </think> is forced (-1 unlimited, 0 off)
+      --max-tokens N      gufo: default new-token limit (-1 = until EOS or context full)
+      --think MODE        gufo: reasoning mode on|off|auto
+      --reasoning-effort L  gufo: auto|minimal|low|medium|high|xhigh|max
+      --seed N            gufo: RNG seed (-1 = random)
+      --min-p P           gufo: sampling min-p cutoff
+      --repeat-penalty N  gufo: repetition penalty
+      --yarn on|off       gufo: YaRN long-context scaling (--enable-yarn)
+      --cache-ram V       gufo: RAM-cache budget in bytes, or off (--cache-ram-bytes)
+      --sessions N        gufo: preallocated GPU request sessions (-j)
+      --extra "FLAGS"     extra server flags appended verbatim (both runners)
+      --reset             clear the model's saved settings (back to runner defaults)
+      --preset-save NAME  save the model's current settings as a named preset
+      --preset-load NAME  apply a named preset to the model's settings
       --vision on|off     use the mmproj vision model (image input)
       --dflash-model P    gufo: speculative drafter GGUF path
       --mmproj P          vision (mmproj) GGUF path
   gufo-store settings <id> [--json]      Saved settings for one model
+  gufo-store presets <id> [--json]       Named presets saved for one model
   gufo-store search <query>              Search Hugging Face (via gufo-models)
   gufo-store install <repo> [-f F] [-q Q] Download a repo into the model dir
   gufo-store studio [--print]            Launch the Unsloth Studio desktop app
@@ -629,9 +643,27 @@ render_unit() {
         if [ -n "$temp" ]; then flags+=(-t "$temp"); fi
         if [ -n "$topk" ]; then flags+=(--top-k "$topk"); fi
         if [ -n "$topp" ]; then flags+=(--top-p "$topp"); fi
-        local rb
+        local rb maxtok think effort seed minp repen sessions cacharam yarn
         rb=$(jq -r '.reasoning_budget // empty' <<<"$settings")
         if [ -n "$rb" ]; then flags+=(--reasoning-budget "$rb"); fi
+        maxtok=$(jq -r '.max_tokens // empty' <<<"$settings")
+        if [ -n "$maxtok" ]; then flags+=(--max-tokens "$maxtok"); fi
+        think=$(jq -r '.think // empty' <<<"$settings")
+        if [ -n "$think" ]; then flags+=(--think "$think"); fi
+        effort=$(jq -r '.reasoning_effort // empty' <<<"$settings")
+        if [ -n "$effort" ]; then flags+=(--reasoning-effort "$effort"); fi
+        seed=$(jq -r '.seed // empty' <<<"$settings")
+        if [ -n "$seed" ]; then flags+=(--seed "$seed"); fi
+        minp=$(jq -r '.min_p // empty' <<<"$settings")
+        if [ -n "$minp" ]; then flags+=(--min-p "$minp"); fi
+        repen=$(jq -r '.repeat_penalty // empty' <<<"$settings")
+        if [ -n "$repen" ]; then flags+=(--repeat-penalty "$repen"); fi
+        sessions=$(jq -r '.sessions // empty' <<<"$settings")
+        if [ -n "$sessions" ]; then flags+=(--sessions "$sessions"); fi
+        cacharam=$(jq -r '.cache_ram // empty' <<<"$settings")
+        if [ -n "$cacharam" ]; then flags+=(--cache-ram-bytes "$cacharam"); fi
+        yarn=$(jq -r '.yarn // false' <<<"$settings")
+        if [ "$yarn" = true ]; then flags+=(--enable-yarn); fi
         if [ -n "$spec" ] && [ "$spec" != off ]; then
             flags+=(--speculative "$spec")
             if [ "$spec" = dflash2 ] && [ -n "$dflash" ] && [ -e "$dflash" ]; then
@@ -664,6 +696,16 @@ render_unit() {
         exec_body="$bin"
         desc="llama.cpp (Vulkan, Unsloth Studio) server: $id (port $port)"
     fi
+    # Extra server flags, verbatim, on top of whatever the runner chose.
+    # Applies to both runners: it is the escape hatch for anything the
+    # structured settings above do not cover yet.
+    local extra extra_arr
+    extra=$(jq -r '.extra // empty' <<<"$settings")
+    if [ -n "$extra" ]; then
+        read -ra extra_arr <<< "$extra" || true
+        [ "${#extra_arr[@]}" -gt 0 ] && flags+=("${extra_arr[@]}")
+    fi
+
     local f
     for f in "${flags[@]}"; do
         exec_body="$exec_body \\"$'\n'"  $f"
@@ -1032,6 +1074,8 @@ cmd_toggle_last() {
 cmd_set() {
     local id="" runner="gufo"
     local ctx="" port="" name="" temp="" topk="" topp="" ngl="" batch="" threads="" spec="" vision="" dflash="" mmproj="" rb=""
+    local maxtok="" think="" effort="" seed="" minp="" repen="" yarn="" cacheRam="" sessions="" extra=""
+    local reset=0 preset_save="" preset_load=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --runner) runner="$2"; shift 2 ;;
@@ -1046,6 +1090,19 @@ cmd_set() {
             --threads) threads="$2"; shift 2 ;;
             --speculative) spec="$2"; shift 2 ;;
             --reasoning-budget) rb="$2"; shift 2 ;;
+            --max-tokens) maxtok="$2"; shift 2 ;;
+            --think) think="$2"; shift 2 ;;
+            --reasoning-effort) effort="$2"; shift 2 ;;
+            --seed) seed="$2"; shift 2 ;;
+            --min-p) minp="$2"; shift 2 ;;
+            --repeat-penalty) repen="$2"; shift 2 ;;
+            --yarn) yarn="$2"; shift 2 ;;
+            --cache-ram) cacheRam="$2"; shift 2 ;;
+            --sessions) sessions="$2"; shift 2 ;;
+            --extra) extra="$2"; shift 2 ;;
+            --reset) reset=1; shift ;;
+            --preset-save) preset_save="$2"; shift 2 ;;
+            --preset-load) preset_load="$2"; shift 2 ;;
             --vision) vision="$2"; shift 2 ;;
             --dflash-model) dflash="$2"; shift 2 ;;
             --mmproj) mmproj="$2"; shift 2 ;;
@@ -1057,8 +1114,38 @@ cmd_set() {
     registry_models | jq -e --arg id "$id" 'select(.id == $id)' >/dev/null 2>&1 \
         || { echo "unknown model: $id (see gufo-store catalog)" >&2; exit 1; }
 
+    # Validate the enum/shape fields early so a typo never reaches the unit.
+    if [ -n "$yarn" ]; then
+        case "$yarn" in on|true|1|off|false|0) ;; *) echo "--yarn must be on|off" >&2; exit 1 ;; esac
+    fi
+    if [ -n "$cacheRam" ] && [ "$cacheRam" != "off" ]; then
+        case "$cacheRam" in *[!0-9]*) echo "--cache-ram must be bytes or off" >&2; exit 1 ;; esac
+    fi
+    if [ -n "$think" ]; then
+        case "$think" in on|off|auto) ;; *) echo "--think must be on|off|auto" >&2; exit 1 ;; esac
+    fi
+
+    # --preset-save: capture the model's current settings under a name. The
+    # model's own settings (and therefore its unit) do not change, so there is
+    # nothing to regenerate.
+    if [ -n "$preset_save" ]; then
+        local ptmp; ptmp=$(mktemp "$CONFIG.XXXXXX") || { echo "cannot save preset" >&2; exit 1; }
+        if jq --arg id "$id" --arg r "$runner" --arg n "$preset_save" \
+            '.presets[$r] = (.presets[$r] // {})
+             | .presets[$r][$id] = (.presets[$r][$id] // {})
+             | .presets[$r][$id][$n] = (.models[$r][$id] // {})' \
+            "$CONFIG" > "$ptmp" 2>/dev/null; then
+            config_commit "$ptmp" || { echo "cannot save preset" >&2; exit 1; }
+            echo "saved preset '$preset_save' for $id ($runner)"
+        else
+            rm -f "$ptmp"
+            echo "cannot save preset" >&2
+            exit 1
+        fi
+        return 0
+    fi
+
     local jqargs=(--arg id "$id" --arg r "$runner")
-    local filter='.models[$r] = (.models[$r] // {}) | .models[$r][$id] = ((.models[$r][$id] // {}) + '
     local additions=()
     [ -n "$ctx" ]      && additions+=("ctx: ($ctx | tonumber)")
     [ -n "$port" ]     && additions+=("port: ($port | tonumber)")
@@ -1069,10 +1156,25 @@ cmd_set() {
     [ -n "$batch" ]    && additions+=("batch: ($batch | tonumber)")
     [ -n "$threads" ]  && additions+=("threads: ($threads | tonumber)")
     [ -n "$rb" ]      && additions+=("reasoning_budget: ($rb | tonumber)")
+    [ -n "$maxtok" ]   && additions+=("max_tokens: ($maxtok | tonumber)")
+    [ -n "$seed" ]     && additions+=("seed: ($seed | tonumber)")
+    [ -n "$minp" ]     && additions+=("min_p: ($minp | tonumber)")
+    [ -n "$repen" ]    && additions+=("repeat_penalty: ($repen | tonumber)")
+    [ -n "$sessions" ] && additions+=("sessions: ($sessions | tonumber)")
     [ -n "$spec" ]     && additions+=("speculative: \$spec")
     [ -n "$dflash" ]   && additions+=("dflash_model: \$dflash")
     [ -n "$mmproj" ]   && additions+=("mmproj: \$mmproj")
     [ -n "$name" ]     && additions+=("served_name: \$name")
+    [ -n "$think" ]    && additions+=("think: \$think")
+    [ -n "$effort" ]   && additions+=("reasoning_effort: \$effort")
+    [ -n "$extra" ]    && additions+=("extra: \$extra")
+    if [ -n "$yarn" ]; then
+        case "$yarn" in on|true|1) additions+=("yarn: true") ;; *) additions+=("yarn: false") ;; esac
+    fi
+    if [ -n "$cacheRam" ]; then
+        additions+=("cache_ram: \$cacheRam")
+        jqargs+=(--arg cacheRam "$cacheRam")
+    fi
     if [ -n "$vision" ]; then
         case "$vision" in
             on|true|1)   additions+=("vision: true") ;;
@@ -1085,11 +1187,33 @@ cmd_set() {
     [ -n "$dflash" ] && jqargs+=(--arg dflash "$dflash")
     [ -n "$mmproj" ] && jqargs+=(--arg mmproj "$mmproj")
     [ -n "$name" ]   && jqargs+=(--arg name "$name")
-    if [ "${#additions[@]}" -eq 0 ]; then
+    [ -n "$think" ]  && jqargs+=(--arg think "$think")
+    [ -n "$effort" ] && jqargs+=(--arg effort "$effort")
+    [ -n "$extra" ]  && jqargs+=(--arg extra "$extra")
+
+    # What the new settings start from: --reset wipes them (back to the runner
+    # defaults), --preset-load starts from a named preset, otherwise the model's
+    # current settings are merged. Any flags given alongside are applied on top.
+    local base='.models[$r][$id] // {}'
+    if [ "$reset" = 1 ]; then
+        base='{}'
+    elif [ -n "$preset_load" ]; then
+        base="(.presets[\$r][\$id][\$preset_load] // .models[\$r][\$id] // {})"
+        jqargs+=(--arg preset_load "$preset_load")
+    fi
+    if [ "$reset" != 1 ] && [ -z "$preset_load" ] && [ "${#additions[@]}" -eq 0 ]; then
         echo "nothing to set (pass --ctx/--port/--temp/... )" >&2; exit 1
     fi
-    local joiner; joiner=$(IFS=,; echo "${additions[*]}")
-    filter="$filter{$joiner})"
+    # Build the right-hand side with the base explicitly parenthesised: jq's
+    # // binds looser than +, so an unparenthesised `base // {}` would return
+    # the (truthy) existing settings and drop the additions entirely.
+    local joiner=""
+    if [ "${#additions[@]}" -gt 0 ]; then
+        joiner=$(IFS=,; echo "${additions[*]}")
+    fi
+    local rhs="($base)"
+    [ -n "$joiner" ] && rhs="$rhs + {$joiner}"
+    local filter='.models[$r] = (.models[$r] // {}) | .models[$r][$id] = '"$rhs"
     local stmp; stmp=$(mktemp "$CONFIG.XXXXXX") || { echo "cannot save settings" >&2; exit 1; }
     if jq "${jqargs[@]}" "$filter" "$CONFIG" > "$stmp" 2>/dev/null; then
         config_commit "$stmp" || { echo "cannot save settings" >&2; exit 1; }
@@ -1128,6 +1252,27 @@ cmd_settings() {
         --argjson gufo "$(model_settings "$id" gufo)" \
         --argjson vulkan "$(model_settings "$id" vulkan)" \
         '{gufo: $gufo, vulkan: $vulkan}')
+    if $as_json; then jq -c . <<<"$out"; else echo "$out" | jq .; fi
+}
+
+# Named presets saved for one model (both runners), like the RUN SETTINGS
+# panel's preset dropdown: a stored set of run settings the model can be
+# switched between with `gufo-store set <id> --preset-load NAME`.
+cmd_presets() {
+    local id="" as_json=false a
+    for a in "$@"; do
+        case "$a" in
+            --json) as_json=true ;;
+            *) id="$a" ;;
+        esac
+    done
+    [ -n "$id" ] || { echo "usage: gufo-store presets <id> [--json]" >&2; exit 1; }
+    sync_registry; config_init
+    local out
+    out=$(jq -n \
+        --argjson gufo "$(jq -c --arg id "$id" '.presets.gufo[$id] // {}' "$CONFIG" 2>/dev/null || echo '{}')" \
+        --argjson vulkan "$(jq -c --arg id "$id" '.presets.vulkan[$id] // {}' "$CONFIG" 2>/dev/null || echo '{}')" \
+        '{gufo: ($gufo | keys), vulkan: ($vulkan | keys)}')
     if $as_json; then jq -c . <<<"$out"; else echo "$out" | jq .; fi
 }
 
@@ -1193,6 +1338,7 @@ case "${1:-}" in
     toggle-last)  cmd_toggle_last ;;
     set)          shift; cmd_set "$@" ;;
     settings)     shift; cmd_settings "$@" ;;
+    presets)      shift; cmd_presets "$@" ;;
     search)       shift; cmd_search "$@" ;;
     install)      shift; exec gufo-models install "$@" ;;
     studio)       shift; cmd_studio "$@" ;;

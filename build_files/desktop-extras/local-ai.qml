@@ -77,6 +77,16 @@ Item {
   property string dDflash: ""           // speculative drafter GGUF path (gufo)
   property string dMmproj: ""           // vision mmproj GGUF path (gufo)
   property string dVision: ""           // "on" | "off" (gufo)
+  property string dMaxTokens: ""        // gufo: default new-token limit
+  property string dThink: ""            // gufo: reasoning mode on|off|auto
+  property string dEffort: ""           // gufo: reasoning effort level
+  property string dSeed: ""             // gufo: RNG seed (-1 random)
+  property string dMinP: ""             // gufo: min-p sampling cutoff
+  property string dRepeatPenalty: ""    // gufo: repetition penalty
+  property string dSessions: ""         // gufo: preallocated GPU sessions
+  property string dYarn: ""             // "on" | "off" (gufo YaRN)
+  property string dCacheRam: ""         // gufo: RAM-cache bytes, or off
+  property string dExtra: ""            // extra server flags, verbatim (both runners)
 
   readonly property var models: (catalog && catalog.models) ? catalog.models : []
 
@@ -358,6 +368,16 @@ Item {
     root.dDflash = s.dflash_model !== undefined && s.dflash_model !== null ? String(s.dflash_model) : ""
     root.dMmproj = s.mmproj !== undefined && s.mmproj !== null ? String(s.mmproj) : ""
     root.dVision = s.vision === true ? "on" : "off"
+    root.dMaxTokens = s.max_tokens !== undefined ? String(s.max_tokens) : ""
+    root.dThink = s.think !== undefined && s.think !== null ? String(s.think) : ""
+    root.dEffort = s.reasoning_effort !== undefined && s.reasoning_effort !== null ? String(s.reasoning_effort) : ""
+    root.dSeed = s.seed !== undefined ? String(s.seed) : ""
+    root.dMinP = s.min_p !== undefined ? String(s.min_p) : ""
+    root.dRepeatPenalty = s.repeat_penalty !== undefined ? String(s.repeat_penalty) : ""
+    root.dSessions = s.sessions !== undefined ? String(s.sessions) : ""
+    root.dYarn = s.yarn === true ? "on" : "off"
+    root.dCacheRam = s.cache_ram !== undefined && s.cache_ram !== null ? String(s.cache_ram) : ""
+    root.dExtra = s.extra !== undefined && s.extra !== null ? String(s.extra) : ""
     // The editor is appended below the model list; scroll it into view once
     // the layout has grown, otherwise it can open below the visible card.
     Qt.callLater(root.scrollToSettings)
@@ -378,6 +398,7 @@ Item {
     if (root.dTemp) args = args.concat(["--temp", root.dTemp])
     if (root.dTopK) args = args.concat(["--top-k", root.dTopK])
     if (root.dTopP) args = args.concat(["--top-p", root.dTopP])
+    if (root.dExtra) args = args.concat(["--extra", root.dExtra])
     if (root.selectedRunner === "vulkan") {
       if (root.dNgl) args = args.concat(["--ngl", root.dNgl])
       if (root.dBatch) args = args.concat(["--batch", root.dBatch])
@@ -388,12 +409,32 @@ Item {
       if (root.dDflash) args = args.concat(["--dflash-model", root.dDflash])
       if (root.dMmproj) args = args.concat(["--mmproj", root.dMmproj])
       args = args.concat(["--vision", root.dVision === "on" ? "on" : "off"])
+      // gufo: RUN SETTINGS knobs (reasoning, sampling, cache)
+      if (root.dMaxTokens) args = args.concat(["--max-tokens", root.dMaxTokens])
+      if (root.dThink) args = args.concat(["--think", root.dThink])
+      if (root.dEffort) args = args.concat(["--reasoning-effort", root.dEffort])
+      if (root.dSeed) args = args.concat(["--seed", root.dSeed])
+      if (root.dMinP) args = args.concat(["--min-p", root.dMinP])
+      if (root.dRepeatPenalty) args = args.concat(["--repeat-penalty", root.dRepeatPenalty])
+      if (root.dSessions) args = args.concat(["--sessions", root.dSessions])
+      if (root.dCacheRam) args = args.concat(["--cache-ram", root.dCacheRam])
+      args = args.concat(["--yarn", root.dYarn === "on" ? "on" : "off"])
     }
     root.act(args)
   }
 
   function toggleVision() {
     root.dVision = (root.dVision === "on") ? "off" : "on"
+  }
+
+  function toggleYarn() {
+    root.dYarn = (root.dYarn === "on") ? "off" : "on"
+  }
+
+  function resetSettings() {
+    var id = root.expandedModel
+    if (!id) return
+    root.act(["set", id, "--runner", root.selectedRunner, "--reset"])
   }
 
   function doSearch() {
@@ -844,6 +885,93 @@ Item {
           Item { Layout.fillWidth: true }
         }
 
+        // ---- gufo-only: RUN SETTINGS knobs (reasoning, sampling, cache) ----
+        RowLayout {
+          Layout.fillWidth: true; spacing: 8
+          visible: root.selectedRunner === "gufo"
+          Text { text: "max tokens"; color: Commons.Color.muted; font.pixelSize: 11
+                 Layout.preferredWidth: 88; Layout.alignment: Qt.AlignVCenter }
+          TextField { text: root.dMaxTokens; placeholderText: "-1 = until EOS"
+            onTextEdited: root.dMaxTokens = text
+            onAccepted: root.saveSettings(); Layout.fillWidth: true }
+        }
+
+        RowLayout {
+          Layout.fillWidth: true; spacing: 8
+          visible: root.selectedRunner === "gufo"
+          Text { text: "reasoning"; color: Commons.Color.muted; font.pixelSize: 11
+                 Layout.preferredWidth: 88; Layout.alignment: Qt.AlignVCenter }
+          RowLayout {
+            Layout.fillWidth: true; spacing: 6
+            TextField { text: root.dThink; placeholderText: "think: on|off|auto"
+              onTextEdited: root.dThink = text
+              onAccepted: root.saveSettings(); Layout.fillWidth: true }
+            TextField { text: root.dEffort; placeholderText: "effort: auto..max"
+              onTextEdited: root.dEffort = text
+              onAccepted: root.saveSettings(); Layout.fillWidth: true }
+          }
+        }
+
+        RowLayout {
+          Layout.fillWidth: true; spacing: 8
+          visible: root.selectedRunner === "gufo"
+          Text { text: "seed / min-p"; color: Commons.Color.muted; font.pixelSize: 11
+                 Layout.preferredWidth: 88; Layout.alignment: Qt.AlignVCenter }
+          RowLayout {
+            Layout.fillWidth: true; spacing: 6
+            TextField { text: root.dSeed; placeholderText: "seed (-1 random)"
+              onTextEdited: root.dSeed = text
+              onAccepted: root.saveSettings(); Layout.fillWidth: true }
+            TextField { text: root.dMinP; placeholderText: "min-p"
+              onTextEdited: root.dMinP = text
+              onAccepted: root.saveSettings(); Layout.fillWidth: true }
+          }
+        }
+
+        RowLayout {
+          Layout.fillWidth: true; spacing: 8
+          visible: root.selectedRunner === "gufo"
+          Text { text: "repeat pen."; color: Commons.Color.muted; font.pixelSize: 11
+                 Layout.preferredWidth: 88; Layout.alignment: Qt.AlignVCenter }
+          TextField { text: root.dRepeatPenalty; placeholderText: "1.0 = disabled"
+            onTextEdited: root.dRepeatPenalty = text
+            onAccepted: root.saveSettings(); Layout.fillWidth: true }
+        }
+
+        RowLayout {
+          Layout.fillWidth: true; spacing: 8
+          visible: root.selectedRunner === "gufo"
+          Text { text: "sessions"; color: Commons.Color.muted; font.pixelSize: 11
+                 Layout.preferredWidth: 88; Layout.alignment: Qt.AlignVCenter }
+          TextField { text: root.dSessions; placeholderText: "preallocated GPU sessions"
+            onTextEdited: root.dSessions = text
+            onAccepted: root.saveSettings(); Layout.fillWidth: true }
+        }
+
+        RowLayout {
+          Layout.fillWidth: true; spacing: 8
+          visible: root.selectedRunner === "gufo"
+          Text { text: "yarn"; color: Commons.Color.muted; font.pixelSize: 11
+                 Layout.preferredWidth: 88; Layout.alignment: Qt.AlignVCenter }
+          Button {
+            text: root.dYarn === "on" ? "on" : "off"
+            selected: root.dYarn === "on"
+            tooltipText: "YaRN long-context scaling (--enable-yarn)"
+            onClicked: root.toggleYarn()
+          }
+          Item { Layout.fillWidth: true }
+        }
+
+        RowLayout {
+          Layout.fillWidth: true; spacing: 8
+          visible: root.selectedRunner === "gufo"
+          Text { text: "cache RAM"; color: Commons.Color.muted; font.pixelSize: 11
+                 Layout.preferredWidth: 88; Layout.alignment: Qt.AlignVCenter }
+          TextField { text: root.dCacheRam; placeholderText: "bytes, or off"
+            onTextEdited: root.dCacheRam = text
+            onAccepted: root.saveSettings(); Layout.fillWidth: true }
+        }
+
         // ---- vulkan-only: ngl / batch / threads ----
         RowLayout {
           Layout.fillWidth: true; spacing: 8
@@ -873,6 +1001,26 @@ Item {
           TextField { text: root.dThreads; placeholderText: "0 = auto"
             onTextEdited: root.dThreads = text
             onAccepted: root.saveSettings(); Layout.fillWidth: true }
+        }
+
+        // ---- both runners: extra arguments escape hatch + reset ----
+        RowLayout {
+          Layout.fillWidth: true; spacing: 8
+          Text { text: "extra args"; color: Commons.Color.muted; font.pixelSize: 11
+                 Layout.preferredWidth: 88; Layout.alignment: Qt.AlignVCenter }
+          TextField { text: root.dExtra; placeholderText: "extra server flags, verbatim"
+            onTextEdited: root.dExtra = text
+            onAccepted: root.saveSettings(); Layout.fillWidth: true }
+        }
+
+        RowLayout {
+          Layout.fillWidth: true; spacing: 8
+          Item { Layout.fillWidth: true }
+          Button {
+            text: "reset all"
+            tooltipText: "clear this model's saved settings (back to runner defaults)"
+            onClicked: root.resetSettings()
+          }
         }
       }
 

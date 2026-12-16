@@ -4,6 +4,8 @@
 # omarchy:subcommand=use <best|recipe> [text|image|video|music] — Set up and run a model, best for this machine or a named recipe
 # omarchy:subcommand=list [--json] — List recipes and which fit this machine
 # omarchy:subcommand=status [--json] — Show the models that are set up, and whether a better one is recommended
+# omarchy:subcommand=settings [recipe] [--json] — Show a model's saved LLM run settings (context, sampling, reasoning, extra flags)
+# omarchy:subcommand=set <recipe> [flags] — Save a model's run settings; gufo models route to gufo-store (ctx, extra, ...)
 # omarchy:subcommand=start [recipe] — Start a model that's set up, the last one started by default
 # omarchy:subcommand=stop [--unless-used] [recipe...] — Stop models, or every running one; --unless-used leaves those in use
 # omarchy:subcommand=hold <recipe...> — Hold models as in use until standard input closes
@@ -510,6 +512,36 @@ if [[ $cmd == "share" && -n ${2:-} && ${2:-} != -* && " $* " != *" --off "* ]] &
     omarchy-setup-security-sshd || exit 1
   else
     run=(omarchy-launch-floating-terminal-with-presentation "omarchy-setup-security-sshd && omarchy-local-ai ${*@Q}")
+  fi
+fi
+
+### settings / set: the LLM run settings a model loads with. gufo (and any
+### registry model) keeps them in gufo-store, which regenerates the server
+### unit from them; the engine manages its own models. Route to whoever owns
+### the model so the panel and the terminal read and edit run settings from
+### one place -- `omarchy-models settings qwen4` shows them, `omarchy-models
+### set qwen4 --ctx 90000 --extra "--enable-yarn"` saves them.
+if [[ $cmd == "settings" || $cmd == "set" ]]; then
+  recipe="" as_json=0
+  for a in "${@:2}"; do
+    [[ $a == "--json" ]] && as_json=1
+    # The recipe is the first positional argument; flag values (e.g. the
+    # "gufo" after --runner) must not overwrite it.
+    if [[ -z $recipe && $a != -* ]]; then recipe="$a"; fi
+  done
+  managed=0
+  if [[ -n $recipe && -f $REGISTRY ]]; then
+    jq -e --arg id "$recipe" 'any(.models[]; .id == $id)' "$REGISTRY" >/dev/null 2>&1 && managed=1
+  fi
+  if (( managed )); then
+    if [[ $cmd == "settings" ]]; then
+      settings_args=(settings "$recipe")
+      (( as_json )) && settings_args+=(--json)
+      gufo-store "${settings_args[@]}"
+    else
+      gufo-store set "${@:2}"
+    fi
+    exit $?
   fi
 fi
 
