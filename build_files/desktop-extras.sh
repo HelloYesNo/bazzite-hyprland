@@ -186,7 +186,28 @@ else
     echo "note: $CS missing or already patched; capture menu keeps upstream script" >&2
 fi
 
-### 8. Existing accounts
+### 8. QML tooling for the bar widgets (qmllint / qml)
+## The bar widgets in section 2 are QML. qt6-qtdeclarative -- already pulled in
+## by quickshell-install.sh as a build dep -- ships the QML linter and runtime,
+## but Fedora exposes them only as qmllint-qt6 and under /usr/lib64/qt6/bin, so
+## plain `qmllint` / `qml` are not on PATH. Symlink the standard names (guarded:
+## skip a name that is already taken or whose target is missing) so the widgets
+## can be checked without launching the shell:
+##   qmllint ~/.config/omarchy/bar/modules/local-ai.qml
+## Exit 0 with no parse errors = structurally valid. The qs.Commons / qs.Ui /
+## Quickshell.* "failed to import" warnings are expected outside the running
+## shell -- the qs.* prefix and Quickshell.* resolve inside quickshell, not to a
+## standalone qmllint -- so treat import warnings as noise and act only on
+## syntax/structure errors. `qml` is the runtime and needs a display, so it is
+## for interactive checks, not headless validation.
+for t in qmllint qml; do
+    src="/usr/lib64/qt6/bin/$t"
+    if [[ -e $src && ! -e /usr/bin/$t ]]; then
+        ln -s "$src" "/usr/bin/$t"
+    fi
+done
+
+### 9. Existing accounts
 ## /etc/skel only covers accounts created later. An existing account gets the
 ## same stack by copying once:
 ##   mkdir -p ~/.config/omarchy/bar/modules
