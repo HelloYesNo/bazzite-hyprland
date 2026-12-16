@@ -1,92 +1,230 @@
 #!/usr/bin/env bash
 # Keep ~/.local/state/omarchy/agent-local/status.json in step with the gufo
-# service so the Omarchy agents panel lists the local model (name, context,
-# decode speed) even though omarchy-local-ai / omarchy-models are not installed
-# on this Bazzite image. The shell's local-models plugin watches this file.
+# model servers so the Omarchy agents panel lists the local models (name,
+# state, context, decode speed). This Bazzite image serves models through
+# gufo's own systemd units; omarchy-local-ai manages container models and
+# knows nothing about them, so this feeds the panel directly.
+#
+# The panel's contract (shell/plugins/local-models/Models.qml):
+#   - models[id].recipe must equal id
+#   - models[id].unit must be one of installing, active, activating,
+#     inactive, failed, deactivating, removing -- never a systemd unit name,
+#     which makes the panel reject the whole file
+#   - a model counts as running only when unit == active and sub_state ==
+#     running
+#
+# Every registry model with a gufo serve unit is listed, whether it runs or
+# not. The unit's own ExecStart is the source of truth for the served name,
+# the port and the context; the registry's label is the display name. The
+# decode speed is reported for the running model only. Each record carries
+# the vendor (for the panel's icon) and memory_gib — the whole GiB the
+# weights and their companion files need — which the omarchy-models wrapper
+# lists for the panel as the model's memory fact.
+#
+# --json prints the same record without writing the file; the
+# omarchy-models wrapper merges it into the engine's status output.
 set -euo pipefail
 
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/agent-local"
 OUT="$STATE/status.json"
+STORE="${XDG_CONFIG_HOME:-$HOME/.config}/gufo-store"
+REGISTRY="$STORE/registry.json"
+CONFIG="$STORE/config.json"
+UNITS_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 
-# The served model has two interchangeable units (different GSQ-RCO quants of
-# the same Qwen4-35B-A3B, same DFlash2 draft + mmproj); only one runs at a
-# time. Report whichever is active.
-UNITS=(gufo-serve-qwen4.service gufo-serve-qwen4-iq2s.service)
-
-unit_state="inactive"
-sub_state="stopped"
-active_unit="${UNITS[0]}"
-model_key="qwen4-35b-a3b-iq3-xxs"
-model_name="Qwen4-35B-A3B IQ3_XXS (gufo, DFlash2)"
-for u in "${UNITS[@]}"; do
-    if systemctl --user is-active --quiet "$u"; then
-        unit_state="active"
-        sub_state="running"
-        active_unit="$u"
-        if [[ "$u" == "gufo-serve-qwen4-iq2s.service" ]]; then
-            model_key="qwen4-35b-a3b-iq2-s"
-            model_name="Qwen4-35B-A3B IQ2_S (gufo, DFlash2)"
-        fi
-        break
-    fi
-done
+write=1
+[[ ${1:-} == "--json" ]] && write=0
 
 # Decode speed, live while generating. gufo's /metrics counters update during
 # a request (tokens_predicted_total climbs per token; requests_processing says
-# whether anything is in flight). This script runs every 2s, so each run keeps
-# the previous sample in a state file and reports the rate between runs — the
-# true in-flight decode speed. When idle we fall back to the most recent
-# completed request's average from the journal, then to the last benchmarked
-# value.
+# whether anything is in flight). This runs every 2s, so each run keeps the
+# previous sample in a state file and reports the rate between runs — the true
+# in-flight decode speed. When idle, the most recent completed request's
+# average from the journal stands in.
 PREV="$STATE/.metrics-prev"
-port=$(systemctl --user show "$active_unit" -p ExecStart --value 2>/dev/null \
-       | grep -oE '\-p [0-9]+' | cut -d' ' -f2 || true)
-live=""
-if [ -n "$port" ] && systemctl --user is-active --quiet "$active_unit"; then
-    metrics=$(curl -s --max-time 2 "http://127.0.0.1:${port}/metrics" 2>/dev/null || true)
-    if [ -n "$metrics" ]; then
-        tok=$(printf '%s\n' "$metrics" | grep -E '^llamacpp:tokens_predicted_total ' | awk '{print $2}')
-        proc=$(printf '%s\n' "$metrics" | grep -E '^llamacpp:requests_processing ' | awk '{print $2}')
-        now=$(date +%s)
-        if [ -n "$tok" ] && [ -n "$proc" ]; then
-            if [ -f "$PREV" ]; then
-                read -r prev_tok prev_ts prev_proc < "$PREV" || true
-                if [ "$proc" -gt 0 ] 2>/dev/null && [ "${prev_proc:-0}" -gt 0 ] 2>/dev/null \
-                   && [ -n "${prev_tok:-}" ] && [ -n "${prev_ts:-}" ] \
-                   && [ "$tok" -ge "$prev_tok" ] 2>/dev/null; then
-                    # Second-or-later sample of an in-flight burst: clean delta.
-                    dt=$((now - prev_ts))
-                    if [ "$dt" -gt 0 ]; then
-                        live=$(awk -v t="$tok" -v p="$prev_tok" -v d="$dt" \
-                               'BEGIN { printf "%.1f", (t - p) / d }')
-                    fi
-                fi
+
+# The decode rate between the previous sample and this one, reported only
+# while a request is in flight; every run resyncs the sample.
+metrics_tps() {
+    local port="$1" tok proc now prev_tok prev_ts prev_proc dt live=""
+    [[ -n $port ]] || return 0
+    local metrics
+    metrics=$(curl -s --max-time 2 "http://127.0.0.1:${port}/metrics" 2>/dev/null) || return 0
+    [[ -n $metrics ]] || return 0
+    tok=$(sed -n 's/^llamacpp:tokens_predicted_total \([0-9.]*\).*/\1/p' <<<"$metrics" | head -1)
+    proc=$(sed -n 's/^llamacpp:requests_processing \([0-9.]*\).*/\1/p' <<<"$metrics" | head -1)
+    [[ -n $tok && -n $proc ]] || return 0
+    now=$(date +%s)
+    if [[ -f $PREV ]]; then
+        read -r prev_tok prev_ts prev_proc < "$PREV" || true
+        # Second-or-later sample of an in-flight burst: clean delta. First
+        # sample of a burst (proc 0->1) and idle runs just resync the sample;
+        # tok < prev_tok means the server restarted.
+        if [[ $proc -gt 0 ]] 2>/dev/null && [[ ${prev_proc:-0} -gt 0 ]] 2>/dev/null \
+           && [[ -n ${prev_tok:-} && -n ${prev_ts:-} ]] \
+           && [[ $tok -ge ${prev_tok:-0} ]] 2>/dev/null; then
+            dt=$((now - prev_ts))
+            if (( dt > 0 )); then
+                live=$(awk -v t="$tok" -v p="$prev_tok" -v d="$dt" \
+                       'BEGIN { printf "%.1f", (t - p) / d }')
             fi
-            # First sample of a burst (proc 0->1) and idle runs just resync
-            # the sample; tok < prev_tok means the server restarted.
-            mkdir -p "$STATE"
-            printf '%s %s %s\n' "$tok" "$now" "$proc" > "$PREV"
         fi
+    fi
+    mkdir -p "$STATE"
+    printf '%s %s %s\n' "$tok" "$now" "$proc" > "$PREV"
+    [[ -n $live ]] && printf '%s\n' "$live"
+    return 0
+}
+
+models_json="{}"
+active_id=""
+active_port=""
+
+if [[ -f $REGISTRY ]]; then
+    while IFS=$'\t' read -r id unit label; do
+        [[ -n $id && -n $unit ]] || continue
+
+        active_state=$(systemctl --user show "$unit" -p ActiveState --value 2>/dev/null) || active_state=""
+        sub_state=$(systemctl --user show "$unit" -p SubState --value 2>/dev/null) || sub_state=""
+        case "$active_state" in
+            active|activating|deactivating|failed) ustate="$active_state" ;;
+            *) ustate="inactive" ;;
+        esac
+        if [[ $sub_state == "running" ]]; then sstate="running"; else sstate="stopped"; fi
+
+        # What is really served: the name clients must ask for by exactly, the
+        # port, and the context the server runs with — from the unit's own
+        # ExecStart.
+        execstart=""
+        if [[ -f $UNITS_DIR/$unit ]]; then
+            execstart=$(tr '\n' ' ' < "$UNITS_DIR/$unit" | sed 's/\\//g; s/  */ /g')
+        fi
+        served=$(sed -n 's/.*--served-model-name \([^ ]*\).*/\1/p' <<<"$execstart" | head -1)
+        port=$(sed -n 's/.* -p \([0-9]*\).*/\1/p' <<<"$execstart" | tail -1)
+        ctx=$(sed -n 's/.* -c \([0-9]*\).*/\1/p' <<<"$execstart" | tail -1)
+        if [[ -z $served ]]; then
+            served=$(jq -r --arg id "$id" '.models[] | select(.id == $id) | .served_name // empty' \
+                     "$REGISTRY" 2>/dev/null | head -1) || served=""
+        fi
+        [[ -n $served ]] || served="$id"
+        if [[ -z $port ]]; then
+            port=$(jq -r --arg id "$id" '.models.gufo[$id].port // empty' "$CONFIG" 2>/dev/null | head -1) || port=""
+        fi
+        [[ -n $port ]] || port="8766"
+        if [[ -z $ctx ]]; then
+            ctx=$(jq -r --arg id "$id" '.models.gufo[$id].ctx // empty' "$CONFIG" 2>/dev/null | head -1) || ctx=""
+        fi
+
+        # The maker's mark, for the panel's icon: the same vendor each model's
+        # catalog row carries, derived from the model id's prefix.
+        case "$id" in
+            inkling*) vendor="thinkingmachines" ;;
+            qwen*)    vendor="qwen" ;;
+            *)        vendor="local" ;;
+        esac
+
+        # The memory the weights and their companion files need, in whole
+        # GiB: the model file itself, plus the speculative-draft and vision
+        # models when the unit passes them. Measured from the files the unit
+        # names — the registry's own size fields are corrupted on some entries.
+        # A split model loads every shard, not just the one the unit names.
+        mem_bytes=0
+        for flag in "-m" "--dflash-model" "--mmproj"; do
+            path=$(sed -n "s/.*${flag} \([^ ]*\).*/\1/p" <<<"$execstart" | tail -1)
+            [[ -n $path ]] || continue
+            if [[ $path =~ ^(.*)-[0-9]{5}-of-[0-9]{5}\.gguf$ ]]; then
+                dir=${path%/*}
+                base=${BASH_REMATCH[1]##*/}
+                for shard in "$dir"/"$base"-*-of-*.gguf; do
+                    [[ -f $shard ]] || continue
+                    mem_bytes=$((mem_bytes + $(stat -c %s "$shard")))
+                done
+            elif [[ -f $path ]]; then
+                mem_bytes=$((mem_bytes + $(stat -c %s "$path")))
+            fi
+        done
+
+        record=$(jq -n \
+            --arg id "$id" --arg name "$label" --arg unit "$ustate" --arg sub "$sstate" \
+            --arg served "$served" --arg port "$port" --arg vendor "$vendor" \
+            '{recipe: $id, unit: $unit, sub_state: $sub, kind: "text", name: $name,
+              vendor: $vendor, served_name: $served, port: ($port | tonumber),
+              endpoint: ("http://127.0.0.1:" + $port + "/v1")}')
+        if [[ -n $ctx && $ctx != "0" ]]; then
+            record=$(jq --argjson ctx "$ctx" '. + {ctx: $ctx}' <<<"$record")
+        fi
+        if (( mem_bytes > 0 )); then
+            mem_gib=$(( (mem_bytes + 1073741823) / 1073741824 ))
+            record=$(jq --argjson gib "$mem_gib" '. + {memory_gib: $gib}' <<<"$record")
+        fi
+        models_json=$(jq --arg id "$id" --argjson record "$record" \
+                         '. + {($id): $record}' <<<"$models_json")
+
+        if [[ $ustate == "active" && $sstate == "running" ]]; then
+            active_id="$id"
+            active_port="$port"
+        fi
+    done < <(jq -r '.models[] | select((.gufo_unit // "") != "")
+                     | [.id, .gufo_unit, (if (.label // "") == "" then .id else .label end)] | @tsv' \
+              "$REGISTRY" 2>/dev/null)
+fi
+
+# The decode speed belongs to the running model alone.
+if [[ -n $active_id ]]; then
+    tps=$(metrics_tps "$active_port")
+    if [[ -z $tps ]]; then
+        run_unit=$(jq -r --arg id "$active_id" '.models[] | select(.id == $id) | .gufo_unit' \
+                   "$REGISTRY" 2>/dev/null | head -1) || run_unit=""
+        if [[ -n $run_unit ]]; then
+            tps=$(journalctl --user -u "$run_unit" -n 400 --no-pager 2>/dev/null \
+                  | sed -n 's/.*decode_tps=\([0-9.]*\).*/\1/p' | tail -1) || tps=""
+        fi
+    fi
+    if [[ -n $tps ]]; then
+        models_json=$(jq --arg id "$active_id" --argjson tps "$tps" \
+                         '.[$id] += {decode_tok_s: $tps}' <<<"$models_json")
     fi
 fi
 
-tps="$live"
-if [ -z "$tps" ]; then
-    tps=$(journalctl --user -u "$active_unit" -n 400 --no-pager 2>/dev/null \
-          | grep -oE 'decode_tps=[0-9.]+' | tail -1 | cut -d= -f2 || true)
+# The model started last, as the panel and the engine read it: gufo-store's
+# own last, when it is one of these models, else the running one.
+last_id=$(jq -r '.last.id // empty' "$CONFIG" 2>/dev/null | head -1) || last_id=""
+if [[ -n $last_id ]] && ! jq -e --arg id "$last_id" '.[$id] != null' <<<"$models_json" >/dev/null 2>&1; then
+    last_id=""
 fi
-if [ -z "$tps" ]; then
-    tps=64.6
+[[ -n $last_id ]] || last_id="$active_id"
+
+record=$(jq -n --argjson models "$models_json" --arg last "$last_id" '{models: $models, last: $last}')
+
+if (( write == 0 )); then
+    printf '%s\n' "$record"
+    exit 0
 fi
 
-ctx=128000
-
-new=$(printf '{\n  "models": {\n    "%s": {\n      "recipe": "%s",\n      "unit": "%s",\n      "sub_state": "%s",\n      "kind": "text",\n      "name": "%s",\n      "vendor": "local",\n      "decode_tok_s": %s,\n      "ctx": %s\n    }\n  }\n}\n' \
-    "$model_key" "$model_key" "$active_unit" "$sub_state" "$model_name" "$tps" "$ctx")
+# Merge into what the file already carries: the engine's own model records,
+# and its link and share_error, stand — gufo's records override same-id
+# entries and last follows gufo's. The engine has no models on this image,
+# but if it ever sets one up the feed must not take it away.
+if [[ -f $OUT ]]; then
+    old=$(cat "$OUT" 2>/dev/null) || old=""
+    if [[ -n $old ]] && jq -e 'type == "object"' >/dev/null 2>&1 <<<"$old"; then
+        merged=$(jq --argjson new "$record" '
+            . as $old
+            | ($old.models // {}) as $om
+            | { models: ($om + $new.models),
+                last: (if (($new.last // "") != "") then $new.last
+                       else ($old.last // null) end) }
+            | . + ($old | del(.models, .last))' <<<"$old" 2>/dev/null) || merged=""
+        [[ -n $merged ]] && record="$merged"
+    fi
+fi
 
 # Only rewrite when the content actually changes: the plugin watches the file
-# and a rewrite storm would rebuild the panel for nothing.
-if [ ! -f "$OUT" ] || [ "$(cat "$OUT")" != "$new" ]; then
+# and a rewrite storm would rebuild the panel for nothing. Written through a
+# temp file so the panel never reads a half-written status.
+if [[ ! -f $OUT ]] || [[ $(cat "$OUT") != "$record" ]]; then
     mkdir -p "$STATE"
-    printf '%s\n' "$new" > "$OUT"
+    tmp=$(mktemp "$STATE/.status.json.XXXXXX")
+    printf '%s\n' "$record" > "$tmp"
+    mv -f "$tmp" "$OUT"
 fi

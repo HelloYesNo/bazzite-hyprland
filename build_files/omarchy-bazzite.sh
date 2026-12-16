@@ -24,10 +24,10 @@
 #      with an EXCLUDE list of Arch-only dead paths (boot control, factory
 #      reset, passwordless login, AUR plumbing). Unresolved references fail
 #      the build -- the menu never offers a broken helper.
-#   6. Patches the two vendored scripts that still name pacman/docker:
-#      omarchy-models (pkexec pacman -> pkg bridge) and
-#      omarchy-install-docker-dbs (sudo docker run -> podman run; skipped
-#      when the closure pruned it along with the hidden menu entries).
+#   6. Patches omarchy-install-docker-dbs off docker (sudo docker run ->
+#      podman run; skipped when the closure pruned it along with the hidden
+#      menu entries). omarchy-models needs no patch: the Bazzite override in
+#      omarchy-bazzite/ replaces it whole — pkg bridge and gufo bridge both.
 #   7. Patches the Quickshell menu guard batch off pacman onto rpm/flatpak
 #      (boot-id-cached NAME snapshot + flatpak info for dotted names).
 #   8. Bundles nodejs (AI CLI npm installers) and mise (dev-env installer),
@@ -245,40 +245,9 @@ python3 - <<'PY'
 import os
 import sys
 
-path = "/usr/share/omarchy/bin/omarchy-models"
-body = open(path).read()
-if "/usr/bin/pacman" in body:
-    old_comment = """    # The agents panel starts a setup in the background, with no terminal to
-    # ask for a password in, so polkit asks for it instead. The panel shows
-    # the setup's row while this runs and reads the reason from the Error
-    # line; pkexec's 126 is the password dialog dismissed, passed on as is."""
-    new_comment = """    # The agents panel starts a setup in the background, with no terminal to
-    # ask for it in. The panel shows the setup's row while this runs and reads
-    # the reason from the Error line."""
-    old_code = """      pkexec /usr/bin/pacman -S --noconfirm --needed -- "${packages[@]}"
-      status=$?
-      if (( status == 126 )); then
-        echo "Error: Authentication was cancelled"
-        exit 126
-      elif (( status != 0 )) || omarchy-pkg-missing "${packages[@]}"; then
-        echo "Error: Couldn't install ${packages[*]}"
-        exit 1
-      fi"""
-    new_code = """      # Bazzite: layer through the pkg bridge (sudo or root). A staged install
-      # is not queryable until the next reboot, so there is no post-install
-      # verify here; the bridge prints what happened.
-      omarchy-pkg-add "${packages[@]}" || {
-        echo "Error: Couldn't install ${packages[*]}"
-        exit 1
-      }"""
-    for old, new in ((old_comment, new_comment), (old_code, new_code)):
-        if old not in body:
-            sys.exit(f"omarchy-models: patch anchor not found:\n{old}")
-        body = body.replace(old, new, 1)
-    open(path, "w").write(body)
-    print("omarchy-models: pkexec pacman -> pkg bridge")
-else:
-    print("omarchy-models: already patched, skipping")
+# omarchy-models ships whole as the Bazzite override (section 1): the
+# gufo-bridge wrapper replaces the Arch wrapper, pkg bridge and all, so
+# there is nothing left here to patch.
 
 # docker-dbs: podman is the runtime; the ports are all 127.0.0.1 above 1024,
 # so the containers run rootless. The docker-dbs menu entries are hidden, so

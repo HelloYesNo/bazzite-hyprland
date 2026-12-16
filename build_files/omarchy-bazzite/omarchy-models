@@ -1,0 +1,524 @@
+#!/bin/bash
+
+# omarchy:summary=Run open models on this machine for your agents
+# omarchy:subcommand=use <best|recipe> [text|image|video|music] — Set up and run a model, best for this machine or a named recipe
+# omarchy:subcommand=list [--json] — List recipes and which fit this machine
+# omarchy:subcommand=status [--json] — Show the models that are set up, and whether a better one is recommended
+# omarchy:subcommand=start [recipe] — Start a model that's set up, the last one started by default
+# omarchy:subcommand=stop [--unless-used] [recipe...] — Stop models, or every running one; --unless-used leaves those in use
+# omarchy:subcommand=hold <recipe...> — Hold models as in use until standard input closes
+# omarchy:subcommand=update [recipe] — Update a model to the catalog's runtime, weights and settings
+# omarchy:subcommand=remove <recipe> — Remove a model's weights, manifests and unused image
+# omarchy:subcommand=share [--off] [recipe] — Share a model with the other machines on your tailnet
+# omarchy:subcommand=network [--json] — List the models shared on your tailnet
+# omarchy:subcommand=pair <host> [recipe] — Pair with a machine over SSH to use the models it shares
+# omarchy:subcommand=forget <host> — Unpair a machine and drop its models
+# omarchy:subcommand=logs [-n <lines>] [recipe] — Show a model's logs
+# omarchy:subcommand=link [setup <peer>] — Show the Spark cabled to this one, or prepare both
+# omarchy:examples=omarchy models use best text | omarchy models use best image | omarchy models use qwen3.8-27b-gufo | omarchy models stop | omarchy-models use --help
+
+# The engine and its recipes come in omarchy-local-ai, on every machine so the
+# agents panel knows which models fit. Podman, which runs them, is a base
+# package too, and an NVIDIA machine gets nvidia-container-toolkit with its
+# driver; a machine installed without them gets what's missing when a model is
+# first set up. An NVIDIA GPU reaches the containers through the CDI spec the
+# toolkit writes on install and again at every boot.
+#
+# Bazzite: this image serves its local models through gufo's own systemd
+# units (gufo-store), which the engine knows nothing about — its containers
+# are named omarchy-agent-local-model-*, the gufo units are not, and the
+# engine's own unit checks can never see them. The bridge below teaches the
+# wrapper those models, so every path that reaches a model works the same
+# whether the engine or gufo serves it:
+#   - start and stop of a gufo model route to gufo-store, which stops the
+#     other servers and records the last one started;
+#   - the agents overlay for a running gufo model is generated here, pointed
+#     at the name the server actually serves and its live context;
+#   - status --json merges the gufo models into the engine's record, which is
+#     what the launchers, the warmup and omarchy-agent read;
+#   - the status file keeps the gufo records after the engine rewrites it,
+#     and the panel's recipe cache drops the engine's llama.cpp rows (which
+#     this image does not run) in favour of one fact row per gufo model.
+run=(omarchy-local-ai "$@")
+
+cmd=${1:-}
+
+STORE="${XDG_CONFIG_HOME:-$HOME/.config}/gufo-store"
+REGISTRY="$STORE/registry.json"
+GUFO_CONFIG="$STORE/config.json"
+AGENT_LOCAL="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/agent-local"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/agent-local"
+
+# The models gufo serves: registry entries with a serve unit of their own.
+is_gufo_model() {
+  local id=${1:-}
+  [[ -n $id && -f $REGISTRY ]] || return 1
+  jq -e --arg id "$id" 'any(.models[]; .id == $id and (.gufo_unit // "") != "")' \
+     "$REGISTRY" >/dev/null 2>&1
+}
+
+gufo_unit_for() {
+  jq -r --arg id "$1" '.models[] | select(.id == $id) | .gufo_unit // empty' \
+     "$REGISTRY" 2>/dev/null | head -1
+}
+
+# The status feed's own record for a gufo model — served name, port, context,
+# vendor and memory in one place, so the wrapper never parses units twice.
+gufo_record() {
+  gufo-agents-status --json 2>/dev/null | jq -c --arg id "$1" '.models[$id] // empty'
+}
+
+# The last model gufo-store started, when it runs: what a bare overlay falls
+# back to when the engine has no model of its own.
+gufo_last_running() {
+  local last unit state sub
+  [[ -f $GUFO_CONFIG ]] || return 0
+  last=$(jq -r '.last.id // empty' "$GUFO_CONFIG" 2>/dev/null | head -1) || last=""
+  [[ -n $last ]] || return 0
+  is_gufo_model "$last" || return 0
+  unit=$(gufo_unit_for "$last")
+  state=$(systemctl --user show "$unit" -p ActiveState --value 2>/dev/null) || state=""
+  sub=$(systemctl --user show "$unit" -p SubState --value 2>/dev/null) || sub=""
+  [[ $state == "active" && $sub == "running" ]] || return 0
+  printf '%s' "$last"
+}
+
+gufo_any_active() {
+  local unit
+  [[ -f $REGISTRY ]] || return 1
+  while read -r unit; do
+    [[ -n $unit ]] || continue
+    systemctl --user is-active --quiet "$unit" && return 0
+  done < <(jq -r '.models[] | select((.gufo_unit // "") != "") | .gufo_unit' \
+            "$REGISTRY" 2>/dev/null)
+  return 1
+}
+
+# The engine rewrites status.json from its own view at every start, stop,
+# setup and refresh, which leaves out the models gufo serves. The status feed
+# merges its records back in right after.
+gufo_resync() {
+  [[ -f $REGISTRY ]] && gufo-agents-status >/dev/null 2>&1
+  return 0
+}
+
+# The panel's recipe cache: the engine's llama.cpp rows name container recipes
+# this image does not run — gufo serves those models itself — so they are
+# noise beside the real ones. They are dropped, and each model gufo serves
+# gets one fact row of its own. The fact rows are never offered for setup
+# (available false: the models are already here); the row only carries what a
+# model line reads from the cache: the memory the weights need, the context,
+# the name and the vendor.
+gufo_fact_rows() {
+  local rec
+  rec=$(gufo-agents-status --json 2>/dev/null) || { printf '[]'; return 0; }
+  jq -c '[.models | to_entries[] | .value | select(.kind == "text") | {
+      id: .recipe,
+      kind: "text",
+      edit: false,
+      name: (.name // .recipe),
+      runtime: "gufo",
+      tier: "third-party",
+      publisher: "gufo-store",
+      vendor: (.vendor // "local"),
+      installed: true,
+      experimental: false,
+      retired: false,
+      available: false,
+      reason: "",
+      best: false,
+      active: (.unit == "active"),
+      memory_gib: (.memory_gib // null),
+      ram_gib: (.memory_gib // null),
+      memory_kind: "ram",
+      download_gib: null,
+      context: (.ctx // null),
+      decode_tok_s: null,
+      prefill_tok_s: null
+    }]' <<<"$rec"
+}
+
+list_clean() {
+  # stdin: a rows array; stdout: the rows without the llama.cpp recipes and
+  # with the gufo fact rows, one per model, skipping any id the rows already
+  # carry.
+  local rows inject
+  rows=$(cat) || return 0
+  inject=$(gufo_fact_rows) || inject="[]"
+  jq -c --argjson inject "$inject" '
+    map(select(((.runtime // "") | startswith("llamacpp")) | not)) as $kept
+    | ($kept | map(.id) | INDEX(.)) as $have
+    | $kept + ($inject | map(select($have[.id] == null)))
+  ' <<<"$rows" 2>/dev/null
+}
+
+list_hygiene() {
+  local list="$STATE_DIR/list.json" cleaned tmp
+  [[ -f $list ]] || return 0
+  cleaned=$(list_clean < "$list") || return 0
+  [[ -n $cleaned && $cleaned != "null" ]] || return 0
+  [[ $(cat "$list") == "$cleaned" ]] && return 0
+  tmp=$(mktemp "$STATE_DIR/.list.json.XXXXXX") || return 0
+  printf '%s\n' "$cleaned" > "$tmp"
+  mv -f "$tmp" "$list"
+}
+
+# Quote a path for the shell pi runs behind "!cat --", as the engine's own
+# overlays do: bare when the path carries nothing the shell would read into
+# it, single-quoted otherwise.
+sh_quoted() {
+  local s=$1 out c
+  if [[ $s =~ ^[A-Za-z0-9._/%+:=,-]+$ ]]; then
+    printf '%s' "$s"
+    return 0
+  fi
+  out="'"
+  while :; do
+    c=${s%%\'*}
+    out+=$c
+    [[ $s == \'* ]] || break
+    out+="'\''"
+    s=${s#*\'}
+  done
+  out+="''"
+  printf '%s' "$out"
+}
+
+# A pi extension for a gufo model, in the engine's own overlay shape: one
+# file per model, the provider omarchy-local, and the model under the name
+# the server serves — gufo refuses any other. The unit is Type=simple, so it
+# reports running before the weights are loaded: the launch waits for the
+# server to answer, then takes its live context and input types from it.
+gufo_overlay_pi() {
+  local rid=$1
+  local record served port name unit state sub props i ctx input key_dir key quoted_key
+  local overlay_dir path tmp provider model_json registration source
+
+  record=$(gufo_record "$rid")
+  if [[ -z $record ]]; then
+    echo "Error: $rid is not a model gufo serves" >&2
+    return 1
+  fi
+  served=$(jq -r '.served_name // .recipe' <<<"$record")
+  port=$(jq -r '.port // 8766' <<<"$record")
+  name=$(jq -r '.name // .recipe' <<<"$record")
+  unit=$(gufo_unit_for "$rid")
+
+  state=$(systemctl --user show "$unit" -p ActiveState --value 2>/dev/null) || state=""
+  sub=$(systemctl --user show "$unit" -p SubState --value 2>/dev/null) || sub=""
+  case "$state/$sub" in
+    active/running|activating/*) ;;
+    failed/*)
+      echo "Error: $name didn't start. See why with: omarchy models logs $rid" >&2
+      return 1
+      ;;
+    *)
+      echo "Error: $rid is not running. Start it with: omarchy models start $rid" >&2
+      return 1
+      ;;
+  esac
+
+  props=""
+  for (( i = 0; i < 150; i++ )); do
+    props=$(curl -s --max-time 3 "http://127.0.0.1:${port}/props" 2>/dev/null) || props=""
+    [[ -n $props ]] && break
+    state=$(systemctl --user show "$unit" -p ActiveState --value 2>/dev/null) || state=""
+    [[ $state == "failed" || $state == "inactive" ]] && break
+    (( i % 8 == 7 )) && echo "Waiting for $name to finish loading..." >&2
+    sleep 2
+  done
+  if [[ -z $props ]]; then
+    echo "Error: $name did not come up on port $port. See why with: omarchy models logs $rid" >&2
+    return 1
+  fi
+
+  ctx=$(jq -r '.default_generation_settings.n_ctx // empty' <<<"$props")
+  if [[ -z $ctx || $ctx == "null" || $ctx == "0" ]]; then
+    ctx=$(jq -r '.ctx // empty' <<<"$record")
+  fi
+  if [[ -z $ctx || $ctx == "null" ]]; then
+    echo "Error: $name reports no context length" >&2
+    return 1
+  fi
+  if [[ $(jq -r '.modalities.vision // false' <<<"$props") == "true" ]]; then
+    input='["text", "image"]'
+  else
+    input='["text"]'
+  fi
+
+  # The key pi sends: gufo serves on loopback and ignores it, but the agent
+  # wants one, and the engine's own overlays read the same file.
+  key_dir="$AGENT_LOCAL"
+  mkdir -p "$key_dir" || return 1
+  key="$key_dir/key"
+  if [[ ! -f $key ]]; then
+    head -c 48 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n' > "$key" || return 1
+  fi
+  chmod 600 "$key"
+  quoted_key=$(sh_quoted "$key")
+
+  overlay_dir="$AGENT_LOCAL/overlays"
+  mkdir -p "$overlay_dir" || return 1
+  path="$overlay_dir/pi-$rid.ts"
+  provider="omarchy-local"
+
+  model_json=$(jq -n \
+    --arg id "$served" --arg name "$name" \
+    --arg baseUrl "http://127.0.0.1:${port}/v1" \
+    --argjson input "$input" --argjson ctx "$ctx" --argjson maxTokens 16384 \
+    '{type: "chat", id: $id, name: $name, baseUrl: $baseUrl, reasoning: true,
+      input: $input,
+      cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0},
+      contextWindow: $ctx, maxTokens: $maxTokens}')
+  registration=$(jq -n \
+    --arg pname "Omarchy local model" --arg apiKey "!cat -- $quoted_key" \
+    --argjson models "[$model_json]" \
+    '{name: $pname, apiKey: $apiKey, api: "openai-completions", models: $models}')
+  source=$(printf '// %s\nexport default function (pi) {\n  pi.registerProvider(%s, %s);\n}\n' \
+    "Generated by the omarchy-models wrapper for the gufo serve units; rewritten on every launch." \
+    "$(jq -cn --arg p "$provider" '$p')" \
+    "$(jq --indent 2 <<<"$registration")")
+
+  tmp=$(mktemp "$overlay_dir/.pi-$rid.ts.XXXXXX") || return 1
+  printf '%s\n' "$source" > "$tmp"
+  mv -f "$tmp" "$path"
+
+  printf '%s\n' "$path"
+  printf '%s\n' "$provider"
+  printf '%s\n' "$served"
+  return 0
+}
+
+### start: a gufo model runs through gufo-store, which stops the other servers
+if [[ $cmd == "start" ]]; then
+  recipe=""
+  for a in "${@:2}"; do
+    [[ $a == -* ]] || { recipe=$a; break; }
+  done
+  if [[ -z $recipe && -f $GUFO_CONFIG ]]; then
+    # A bare start runs the model gufo last started, the way the header
+    # promises. The engine has no models of its own on this image, so
+    # gufo's last is the one started here last; without one the engine's
+    # "set one up" guidance below stands.
+    recipe=$(jq -r '.last.id // empty' "$GUFO_CONFIG" 2>/dev/null | head -1) || recipe=""
+  fi
+  if [[ -n $recipe ]] && is_gufo_model "$recipe"; then
+    gufo-store run "$recipe"
+    status=$?
+    if (( status != 0 )); then
+      gufo_resync
+      exit "$status"
+    fi
+    # The unit reports active while the weights still load. Start blocks
+    # until the server answers, the way the engine's start does, so the
+    # warmup's loading show has something to wait for.
+    record=$(gufo_record "$recipe")
+    port=8766
+    name=$recipe
+    if [[ -n $record ]]; then
+      port=$(jq -r '.port // 8766' <<<"$record")
+      name=$(jq -r '.name // empty' <<<"$record")
+      [[ -n $name ]] || name=$recipe
+    fi
+    unit=$(gufo_unit_for "$recipe")
+    up=0
+    for (( i = 0; i < 150; i++ )); do
+      if curl -s --max-time 3 "http://127.0.0.1:${port}/props" >/dev/null 2>&1; then
+        up=1
+        break
+      fi
+      state=$(systemctl --user show "$unit" -p ActiveState --value 2>/dev/null) || state=""
+      [[ $state == "failed" || $state == "inactive" ]] && break
+      (( i % 8 == 7 )) && echo "Waiting for $name to finish loading..." >&2
+      sleep 2
+    done
+    gufo_resync
+    if (( up )); then
+      exit 0
+    fi
+    echo "Error: $name did not come up on port $port. See why with: omarchy models logs $recipe" >&2
+    exit 1
+  fi
+fi
+
+### stop: gufo models by name, and every running one on a bare stop
+if [[ $cmd == "stop" ]]; then
+  gufo_stop=()
+  engine_args=()
+  named=0
+  unless_used=0
+  for a in "${@:2}"; do
+    if [[ $a == -* ]]; then
+      engine_args+=("$a")
+      [[ $a == "--unless-used" ]] && unless_used=1
+    elif is_gufo_model "$a"; then
+      gufo_stop+=("$a")
+      named=1
+    else
+      engine_args+=("$a")
+      named=1
+    fi
+  done
+  status=0
+  if (( ${#gufo_stop[@]} )); then
+    for id in "${gufo_stop[@]}"; do
+      gufo-store stop "$id" || status=1
+    done
+  elif (( named == 0 )) && (( ! unless_used )) && gufo_any_active; then
+    # Nothing named: every running model stops, gufo's included — the engine
+    # has never seen them, so they are stopped here.
+    gufo-store stop || status=1
+  fi
+  if (( ${#engine_args[@]} )) || (( named == 0 )); then
+    omarchy-local-ai stop "${engine_args[@]}" || status=1
+  fi
+  gufo_resync
+  exit "$status"
+fi
+
+### overlay: the agents' launch-time extension for a running model
+if [[ $cmd == "overlay" && ${2:-} == "pi" ]]; then
+  recipe=${3:-}
+  if [[ -z $recipe ]]; then
+    # The engine's own default first: the model started last here. When it
+    # has none, gufo's last, if it runs, takes the launch.
+    if out=$(omarchy-local-ai overlay pi 2>/dev/null); then
+      printf '%s\n' "$out"
+      exit 0
+    fi
+    recipe=$(gufo_last_running)
+    if [[ -z $recipe ]]; then
+      echo "Error: no local model is running" >&2
+      exit 1
+    fi
+  fi
+  if is_gufo_model "$recipe"; then
+    gufo_overlay_pi "$recipe"
+    exit $?
+  fi
+fi
+
+### logs: gufo models log through journald like their units do
+if [[ $cmd == "logs" ]]; then
+  lines="" recipe="" passthru=0
+  args=("$@")
+  i=1
+  while (( i < ${#args[@]} )); do
+    a=${args[$i]}
+    if [[ $a == "-n" && $(( i + 1 )) -lt ${#args[@]} ]]; then
+      lines=${args[$(( i + 1 ))]}
+      (( i++ ))
+    elif [[ $a == -* ]]; then
+      passthru=1
+    else
+      recipe=$a
+    fi
+    (( i++ ))
+  done
+  if (( passthru == 0 )) && [[ -n $recipe ]] && is_gufo_model "$recipe"; then
+    unit=$(gufo_unit_for "$recipe")
+    journalctl --user -u "$unit" -n "${lines:-200}" --no-pager
+    exit $?
+  fi
+fi
+
+### status: the engine's record with the gufo models merged in, for the
+### launchers, the warmup and omarchy-agent, which read the command's output
+if [[ $cmd == "status" ]]; then
+  json=0 write=0
+  for a in "${@:2}"; do
+    [[ $a == "--json" ]] && json=1
+    [[ $a == "--write" ]] && write=1
+  done
+  if (( json )); then
+    engine=$(omarchy-local-ai status --json 2>/dev/null) || engine=""
+    jq -e '.models | type == "object"' >/dev/null 2>&1 <<<"$engine" || engine='{"models": {}}'
+    gufo=$(gufo-agents-status --json 2>/dev/null) || gufo='{"models": {}}'
+    jq -e '.models | type == "object"' >/dev/null 2>&1 <<<"$gufo" || gufo='{"models": {}}'
+    jq -n --argjson engine "$engine" --argjson gufo "$gufo" '
+      { models: ($engine.models + $gufo.models),
+        last: (if ($engine.last // "") != "" then $engine.last else ($gufo.last // "") end) }
+      + ($engine | del(.models, .last))'
+    (( write )) && gufo_resync
+    exit 0
+  fi
+  omarchy-local-ai status "${@:2}"
+  status=$?
+  (( write )) && gufo_resync
+  exit "$status"
+fi
+
+### list: the engine prints its listing; the panel's recipe cache behind it
+### loses the llama.cpp rows and gains the gufo fact rows
+if [[ $cmd == "list" ]]; then
+  omarchy-local-ai list "${@:2}"
+  status=$?
+  list_hygiene
+  exit "$status"
+fi
+
+### use / remove: the engine waits for the setup, then the launchers follow
+if [[ $cmd == "use" || $cmd == "remove" ]]; then
+  if [[ $cmd == "use" ]]; then
+    packages=(podman crun)
+    if omarchy-hw-nvidia; then
+      packages+=(nvidia-container-toolkit)
+    fi
+
+    if [[ " $* " == *" --detach "* ]]; then
+      # The agents panel starts a setup in the background, with no terminal to
+      # ask for it in. The panel shows the setup's row while this runs and reads
+      # the reason from the Error line.
+      if omarchy-pkg-missing "${packages[@]}"; then
+        echo "Installing ${packages[*]}"
+        # Bazzite: layer through the pkg bridge (sudo or root). A staged install
+        # is not queryable until the next reboot, so there is no post-install
+        # verify here; the bridge prints what happened.
+        omarchy-pkg-add "${packages[@]}" || {
+          echo "Error: Couldn't install ${packages[*]}"
+          exit 1
+        }
+      fi
+    else
+      omarchy-pkg-add "${packages[@]}" || exit 1
+    fi
+  fi
+
+  "${run[@]}"
+  status=$?
+  gufo_resync
+  omarchy-models-launchers
+  exit "$status"
+fi
+
+### refresh: the engine rewrites the status and the recipe cache; the gufo
+### records and the cache's hygiene follow
+if [[ $cmd == "refresh" ]]; then
+  omarchy-local-ai refresh "$@"
+  status=$?
+  gufo_resync
+  list_hygiene
+  exit "$status"
+fi
+
+# Other machines pair with a shared model over SSH and start and stop it the
+# same way, so sharing first needs this machine's SSH server set up. The panel
+# has no terminal for its key prompts and sudo, so it gets one that sets the
+# server up and then shares; a share typed in a terminal sets it up in place.
+if [[ $cmd == "share" && -n ${2:-} && ${2:-} != -* && " $* " != *" --off "* ]] && ! systemctl is-active --quiet sshd.service; then
+  if [[ -t 0 ]]; then
+    omarchy-setup-security-sshd || exit 1
+  else
+    run=(omarchy-launch-floating-terminal-with-presentation "omarchy-setup-security-sshd && omarchy-local-ai ${*@Q}")
+  fi
+fi
+
+# Everything else runs through the engine; the status file and the recipe
+# cache are brought back in step after it.
+"${run[@]}"
+status=$?
+gufo_resync
+if [[ $cmd != "status" && $cmd != "network" && $cmd != "overlay" ]]; then
+  list_hygiene
+fi
+exit "$status"

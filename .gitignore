@@ -7,3 +7,4 @@ unsloth-tmp/
 .cache/
 .local/
 .config/
+__pycache__/
