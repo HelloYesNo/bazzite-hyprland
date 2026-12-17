@@ -3,10 +3,17 @@ FROM scratch AS ctx
 COPY build_files /
 
 # Base Image
-FROM ghcr.io/ublue-os/bazzite-deck-gnome:stable
-# Clean Hyprland image: Bazzite deck base + the Hyprland/Omarchy desktop stack,
-# Omarchy's Hyprland config (keybindings, themes, helpers), Rust/C++/ROCm
-# toolchains and gufo for local LLMs. Boots into Desktop Mode (Hyprland).
+## NVIDIA variant of the Bazzite deck base: the same deck desktop / Game-Mode
+# machinery as bazzite-deck-gnome, but carrying the proprietary NVIDIA driver
+# stack a GTX 1050 Ti (Pascal, GP107) requires. Bazzite's -nvidia-open/NVK
+# variant does not support Pascal, so this image must use the -nvidia tag.
+FROM ghcr.io/ublue-os/bazzite-deck-nvidia:stable
+# Clean Hyprland image: Bazzite deck base (NVIDIA) + the Hyprland/Omarchy desktop
+# stack, Omarchy's Hyprland config (keybindings, themes, helpers), and the
+# Rust/C++/Vulkan dev toolchains. Boots into Desktop Mode (Hyprland). The
+# AMD-only local-LLM layer (gufo engine + ROCm HIP toolchain + the gufo-store
+# model tooling) is dropped on this branch: it targets an NVIDIA GPU, where
+# gufo/ROCm cannot run.
 
 ## Other possible base images include:
 # FROM ghcr.io/ublue-os/bazzite:latest
@@ -49,9 +56,11 @@ RUN --mount=type=bind,from=ctx,source=/hyprland-install.sh,target=/tmp/hyprland-
     bash /tmp/hyprland-install.sh
 
 ### Remove the GNOME desktop
-## The deck-gnome base ships GNOME as its desktop; this image's desktop is
+## The deck base carries the GNOME desktop stack; this image's desktop is
 ## Hyprland. Removing the GNOME stack also frees org.freedesktop.secrets from
 ## gnome-keyring so oo7-daemon (the image's secret service) starts cleanly.
+## The removal is guarded (absent packages are skipped), so it is a no-op on a
+## base that does not ship GNOME.
 ## Verified in a throwaway container: Game Mode (gamescope) sessions, SDDM,
 ## steamosctl and the Hyprland stack all survive the removal.
 RUN --mount=type=bind,from=ctx,source=/remove-gnome.sh,target=/tmp/remove-gnome.sh \
@@ -144,9 +153,11 @@ RUN --mount=type=bind,from=ctx,source=/omarchy-bazzite.sh,target=/tmp/omarchy-ba
     --mount=type=tmpfs,dst=/tmp \
     bash /tmp/omarchy-bazzite.sh
 
-### Desktop extras: bar widgets (local-AI model store, btop-style resources),
-### gufo-store / llm-hold / gufo-models tooling, agents-status timer units,
-### Bazzite keybinding fixes.
+### Desktop extras: btop-style resources bar widget, omarchy-screenshot helper +
+### capture-menu wiring, bar edge-to-edge margin, QML tooling, and Bazzite
+### keybinding fixes. (The local-AI model tooling -- gufo-store / llm-hold /
+### gufo-models, the local-ai bar widget, agents-status timer units and the
+### agents-panel run-settings editor -- is removed on this NVIDIA branch.)
 ## Runs after omarchy-install.sh, which creates the skel config this patches.
 RUN --mount=type=bind,from=ctx,source=/desktop-extras.sh,target=/tmp/desktop-extras.sh \
     --mount=type=bind,from=ctx,source=/desktop-extras,target=/tmp/desktop-extras \
@@ -167,18 +178,13 @@ RUN --mount=type=bind,from=ctx,source=/omarchy-terminal.sh,target=/tmp/omarchy-t
     --mount=type=cache,dst=/var/cache \
     bash /tmp/omarchy-terminal.sh
 
-### Vulkan debugging + ROCm HIP toolchain
-## Optional workload support: GTA6 recomp GPU debugging, Unsloth/ROCm on gfx1151.
+### Vulkan debugging + dev toolchains
+## Optional workload support: GTA6 recomp GPU debugging and the Rust/C++
+## cross-build toolchain. The ROCm HIP block that used to live in dev-tools.sh
+## is removed on this NVIDIA branch (see build_files/dev-tools.sh).
 RUN --mount=type=bind,from=ctx,source=/dev-tools.sh,target=/tmp/dev-tools.sh \
     --mount=type=cache,dst=/var/cache \
     bash /tmp/dev-tools.sh
-
-### gufo: local LLM engine for AMD Strix Halo (github.com/gufo-org/gufo)
-## Runs after dev-tools.sh so the ROCm packages it needs are already in place;
-## the script installs whatever is still missing from the Fedora repos.
-RUN --mount=type=bind,from=ctx,source=/gufo-install.sh,target=/tmp/gufo-install.sh \
-    --mount=type=cache,dst=/var/cache \
-    bash /tmp/gufo-install.sh
 
 ### Clean dnf state out of /var
 ## Every package step runs with --mount=type=cache,dst=/var/cache, so dnf5 leaves

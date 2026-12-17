@@ -1,8 +1,16 @@
 #!/bin/bash
-### Desktop extras: bar widgets, local-AI model tooling, Bazzite keybinding
-### fixes. Everything user-facing lands in /etc/skel (new accounts) or /usr/bin
-### (all accounts); /usr is read-only bootc, so nothing touches a running
-### account's ~/.config at build time -- existing users copy once (noted below).
+### Desktop extras: bar widgets, Bazzite keybinding fixes. Everything user-facing
+### lands in /etc/skel (new accounts) or /usr/bin (all accounts); /usr is
+### read-only bootc, so nothing touches a running account's ~/.config at build
+### time -- existing users copy once (noted below).
+###
+### NVIDIA branch: the local-AI model tooling (gufo-models / gufo-store /
+### llm-hold / gufo-dflash2-fix / gufo-agents-status, the local-ai bar widget,
+### its shell.json registration, the agents-status timer units and the
+### agents-panel run-settings editor) is removed. Those pieces drive the
+### AMD-only gufo/ROCm engine, which this image does not carry. The
+### GPU-agnostic extras (resources widget, screenshot helper, keybindings, bar
+### margin, capture menu, QML tooling) are kept.
 ###
 ### Runs AFTER omarchy-install.sh, which creates /etc/skel/.config/{hypr,omarchy}.
 set -ouex pipefail
@@ -12,77 +20,42 @@ EX=/tmp/desktop-extras
 ### 1. Helper scripts, image-wide
 ## sys-resources: one-line CPU/GPU/RAM/GTT stats for the resources widget
 ## (btop semantics: aggregate all-core average from /proc/stat).
-## gufo-models + gufo-models-menu: browse/install GGUF models from Hugging Face
-## (gufo's own `model install` rejects arbitrary repos) and serve/register them.
-## gufo-store: the model store behind the local-ai bar widget — run/stop/reload
-## a downloaded model on either runner (gufo ROCm or llama.cpp Vulkan via the
-## Unsloth-managed build in ~/.unsloth), per-model/per-runner settings, and
-## HF search/install. Tracks the last-used model for the widget's right-click.
-## gufo-dflash2-fix: rewrite a GGUF's token embedding + output head to Q8_0 so
-## gufo's DFlash2 loader accepts it (upstream quants often keep BF16/Q6_K).
-## llm-hold: unload the active model unit, run a memory-heavy command, then
-## reload the model and wait until it is healthy again — lets an agent free RAM
-## for a build and have the local model back when the command finishes.
-## gufo-agents-status: keeps the Omarchy agents-panel status file in step with
-## the gufo units so the panel lists the local model without omarchy-local-ai.
 ## omarchy-screenshot: Omarchy's screenshot flow without omasnap (needs Qt 6.12,
 ## Fedora 45 ships 6.8): omarchy-capture-region smart picker -> grim -> save +
 ## clipboard + notification; honors OMASNAP_SCREENSHOT_DIR / OMARCHY_SCREENSHOT_DIR.
+## (gufo-models / gufo-models-menu / gufo-store / gufo-dflash2-fix / llm-hold /
+## gufo-agents-status are removed on this NVIDIA branch: they drive the
+## AMD-only gufo engine this image does not carry.)
 install -m0755 "$EX"/sys-resources \
-               "$EX"/gufo-models \
-               "$EX"/gufo-models-menu \
-               "$EX"/gufo-store \
-               "$EX"/gufo-dflash2-fix \
-               "$EX"/llm-hold \
-               "$EX"/gufo-agents-status \
                "$EX"/omarchy-screenshot \
                /usr/bin/
 
 ### 2. Bar widget modules (custom QML, type: "qml" in shell.json)
-## local-ai.qml: the local-AI model store. Left-click opens a PopupCard panel
-## (runner toggle gufo / llama.cpp-Vulkan, per-model run/stop/reload, a
-## per-model/per-runner settings editor, and Hugging Face GGUF search/install);
-## right-click quick-toggles the last-used model with its saved settings. Drives
-## everything through the gufo-store CLI; tracks both gufo quant units
-## (IQ3_XXS / IQ2_S) plus llama.cpp units; only one model runs at a time.
 ## resources.qml: btop-style CPU/GPU/RAM/GTT readout with sparkline history,
-## per-core tooltip, click opens btop.
+## per-core tooltip, click opens btop. (local-ai.qml is removed on this NVIDIA
+## branch: it is the local-AI model store driven by the AMD-only gufo CLI.)
 mkdir -p /etc/skel/.config/omarchy/bar/modules
-install -m0644 "$EX"/local-ai.qml "$EX"/resources.qml \
+install -m0644 "$EX"/resources.qml \
     /etc/skel/.config/omarchy/bar/modules/
 
 ### 3. Register the widgets in the skel shell.json layout
-## local-ai goes after omarchy.agents in centerEnd; resources after the tray on
-## the right. Inserted by id (idempotent) so upstream layout changes survive.
+## resources goes after the tray on the right. Inserted by id (idempotent) so
+## upstream layout changes survive. (The local-ai widget is removed on this
+## NVIDIA branch: it is the local-AI model store driven by the AMD-only gufo
+## CLI.)
 SJ=/etc/skel/.config/omarchy/shell.json
 if [[ -f $SJ ]] && jq -e '.bar.layout' "$SJ" >/dev/null 2>&1; then
     tmp=$(mktemp)
-    ## Each |= filter receives the layout array as `.` (no .bar references
+    ## The |= filter receives the layout array as `.` (no .bar references
     ## inside -- jq re-evaluates filter arguments against the current input).
-    ## local-ai lands next to omarchy.agents in whichever section that lives
-    ## in (packaged layout keeps agents in right; user layouts may move it to
-    ## centerEnd); resources lands after the tray on the right. Both guarded
-    ## against duplicates.
+    ## resources lands after the tray on the right, guarded against duplicates.
     jq '
-      ((.bar.layout.centerEnd + .bar.layout.right) | map(.id)) as $ids
-      | if ($ids | index("local-ai")) then .
-        else
-          if (.bar.layout.centerEnd | map(.id) | index("omarchy.agents")) then
-            .bar.layout.centerEnd |= ((map(.id) | index("omarchy.agents")) as $i
-              | .[:$i + 1] + [{"id": "local-ai", "type": "qml"}] + .[$i + 1:])
-          elif (.bar.layout.right | map(.id) | index("omarchy.agents")) then
-            .bar.layout.right |= ((map(.id) | index("omarchy.agents")) as $i
-              | .[:$i + 1] + [{"id": "local-ai", "type": "qml"}] + .[$i + 1:])
-          else
-            .bar.layout.centerEnd += [{"id": "local-ai", "type": "qml"}]
-          end
-        end
-      | if ((.bar.layout.centerEnd + .bar.layout.right) | map(.id) | index("resources")) then .
-        else
-          .bar.layout.right |= ((map(.id) | index("omarchy.tray")) as $i
-            | if $i then .[:$i + 1] + [{"id": "resources", "type": "qml"}] + .[$i + 1:]
-              else . + [{"id": "resources", "type": "qml"}] end)
-        end
+      if ((.bar.layout.centerEnd + .bar.layout.right) | map(.id) | index("resources")) then .
+      else
+        .bar.layout.right |= ((map(.id) | index("omarchy.tray")) as $i
+          | if $i then .[:$i + 1] + [{"id": "resources", "type": "qml"}] + .[$i + 1:]
+            else . + [{"id": "resources", "type": "qml"}] end)
+      end
     ' "$SJ" > "$tmp"
     jq empty "$tmp"
     mv "$tmp" "$SJ"
@@ -90,14 +63,6 @@ if [[ -f $SJ ]] && jq -e '.bar.layout' "$SJ" >/dev/null 2>&1; then
 else
     echo "note: $SJ missing or without bar.layout -- widgets not registered" >&2
 fi
-
-### 4. Agents-panel status timer (shipped, NOT enabled)
-## Keeps ~/.local/state/omarchy/agent-local/status.json fresh so the shell's
-## agents panel lists the gufo model. Enable per account:
-##   systemctl --user enable --now gufo-agents-status.timer
-mkdir -p /etc/skel/.config/systemd/user
-install -m0644 "$EX"/gufo-agents-status.service "$EX"/gufo-agents-status.timer \
-    /etc/skel/.config/systemd/user/
 
 ### 5. Bazzite keybinding fixes (skel bindings.lua)
 ## omasnap needs Qt 6.12 (Fedora 45 ships 6.8), so screenshots go through the
@@ -193,7 +158,7 @@ fi
 ## plain `qmllint` / `qml` are not on PATH. Symlink the standard names (guarded:
 ## skip a name that is already taken or whose target is missing) so the widgets
 ## can be checked without launching the shell:
-##   qmllint ~/.config/omarchy/bar/modules/local-ai.qml
+##   qmllint ~/.config/omarchy/bar/modules/resources.qml
 ## Exit 0 with no parse errors = structurally valid. The qs.Commons / qs.Ui /
 ## Quickshell.* "failed to import" warnings are expected outside the running
 ## shell -- the qs.* prefix and Quickshell.* resolve inside quickshell, not to a
@@ -207,45 +172,25 @@ for t in qmllint qml; do
     fi
 done
 
-### 9. Agents-panel run-settings editor
-## Adds a gear button to each local-model line in the agents panel that opens
-## LocalModelSettings.qml, a friendlier per-model editor over `gufo-store set`:
-## one-click presets, plain-language sections, and controls for context,
-## thinking, memory and speed, with a change summary before saving. Saving
-## regenerates the model's systemd unit and restarts a running model; Reset
-## restores the runner defaults. Patched into the read-only shell like the bar
-## margin in section 6, via a guarded, idempotent patcher that reports an
-## upstream Panel.qml change rather than mis-patching it.
-AGENTS_DIR=/usr/share/omarchy/shell/plugins/agents
-PANEL_QML=$AGENTS_DIR/Panel.qml
-if [[ -f $PANEL_QML && -f "$EX"/LocalModelSettings.qml && -f "$EX"/agents-panel-settings-patch.py ]]; then
-    python3 "$EX"/agents-panel-settings-patch.py "$PANEL_QML" "$EX"/LocalModelSettings.qml \
-        || echo "note: agents Panel.qml patch skipped (anchor changed upstream)" >&2
-else
-    echo "note: agents Panel.qml or the run-settings editor/patcher missing; gear not added" >&2
-fi
-
 ### 10. Existing accounts
 ## /etc/skel only covers accounts created later. An existing account gets the
 ## same stack by copying once:
 ##   mkdir -p ~/.config/omarchy/bar/modules
 ##   cp /etc/skel/.config/omarchy/bar/modules/*.qml ~/.config/omarchy/bar/modules/
-##   cp /etc/skel/.config/systemd/user/gufo-agents-status.{service,timer} \
-##      ~/.config/systemd/user/
-##   systemctl --user daemon-reload
-##   systemctl --user enable --now gufo-agents-status.timer
 ## and copy the skel hypr bindings (~/.config/hypr/bindings.lua is a full copy;
 ## replacing it drops the old hyprshot screenshot rebinds for the new
 ## omarchy-screenshot ones -- if you edited yours, swap the appended
 ## "Bazzite-local fixes" block for the skel copy's instead):
 ##   cp /etc/skel/.config/hypr/bindings.lua ~/.config/hypr/bindings.lua
-## and add {"id":"local-ai","type":"qml"} + {"id":"resources","type":"qml"} to
-## ~/.config/omarchy/shell.json (centerEnd after omarchy.agents, right after
-## omarchy.tray), then restart the shell (kill the quickshell process; the
-## omarchy-launch-shell wrapper respawns it). The helper scripts in /usr/bin
-## are already on PATH for every account.
+## and add {"id":"resources","type":"qml"} to ~/.config/omarchy/shell.json
+## (right after omarchy.tray), then restart the shell (kill the quickshell
+## process; the omarchy-launch-shell wrapper respawns it). The helper scripts in
+## /usr/bin are already on PATH for every account.
+## (The gufo-models / gufo-store / llm-hold helpers and the gufo-agents-status
+## timer are not part of this NVIDIA image, so there is nothing to enable for
+## them; the agents panel keeps working through omarchy-models / the
+## omarchy-local-ai engine, which this image still carries.)
 
-echo "Installed desktop extras: bar widgets (local-ai store, resources), gufo-store"
-echo "model store + llm-hold, gufo-models tooling, agents-status timer units,"
-echo "omarchy-screenshot helper + capture-menu wiring, and Bazzite keybinding"
-echo "fixes in skel"
+echo "Installed desktop extras: resources bar widget, omarchy-screenshot helper"
+echo "+ capture-menu wiring, bar edge-to-edge margin, QML tooling, and Bazzite"
+echo "keybinding fixes in skel"

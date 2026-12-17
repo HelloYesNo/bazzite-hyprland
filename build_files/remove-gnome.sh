@@ -1,8 +1,9 @@
 #!/usr/bin/bash
 # Remove the GNOME desktop stack from the image.
 #
-# The base is bazzite-deck-gnome, which ships GNOME as its desktop. This image
-# uses Hyprland (Omarchy config) as the desktop, and GNOME is unwanted:
+# The deck base carries the GNOME desktop stack (this branch builds on
+# bazzite-deck-nvidia). This image uses Hyprland (Omarchy config) as the
+# desktop, and GNOME is unwanted:
 #   - gnome.desktop shows up as an autologin/session target (SDDM, steamosctl),
 #   - gnome-keyring-daemon grabs org.freedesktop.secrets on the D-Bus, which
 #     makes oo7-daemon (the image's secret service) fail with NameTaken.
