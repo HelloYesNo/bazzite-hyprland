@@ -106,8 +106,8 @@ Item {
   // ---- load the model's current settings ----
   Process {
     id: loadProc
-    stdoutStderrSplit: true
     stdout: StdioCollector {
+      waitForEnd: true
       onStreamFinished: {
         var txt = String(text).trim()
         root.loaded = true
@@ -138,7 +138,6 @@ Item {
   // ---- save / reset ----
   Process {
     id: saveProc
-    stdoutStderrSplit: true
     stderr: StdioCollector { id: saveErr }
     onExited: function(code) {
       root.busy = false
@@ -146,7 +145,7 @@ Item {
         root.statusText = "Saved — a running model restarts with the new settings"
         root.statusKind = "ok"
         loadProc.command = ["gufo-store", "settings", root.modelId, "--json"]
-        loadProc.started()
+        loadProc.running = true
         closeTimer.start()
       } else {
         root.statusText = String(saveErr.text).trim() || "Save failed"
@@ -156,7 +155,6 @@ Item {
   }
   Process {
     id: resetProc
-    stdoutStderrSplit: true
     stderr: StdioCollector { id: resetErr }
     onExited: function(code) {
       root.busy = false
@@ -164,7 +162,7 @@ Item {
         root.statusText = "Reset to the model's defaults"
         root.statusKind = "ok"
         loadProc.command = ["gufo-store", "settings", root.modelId, "--json"]
-        loadProc.started()
+        loadProc.running = true
       } else {
         root.statusText = String(resetErr.text).trim() || "Reset failed"
         root.statusKind = "err"
@@ -193,7 +191,7 @@ Item {
     if (root.dRepeatPenalty.trim() !== "") args.push("--repeat-penalty", root.dRepeatPenalty.trim())
     if (root.dExtra.trim() !== "") args.push("--extra", root.dExtra.trim())
     saveProc.command = args
-    saveProc.started()
+    saveProc.running = true
   }
 
   function doReset() {
@@ -202,7 +200,7 @@ Item {
     root.statusText = "Resetting…"
     root.statusKind = ""
     resetProc.command = ["gufo-store", "set", root.modelId, "--runner", "gufo", "--reset"]
-    resetProc.started()
+    resetProc.running = true
   }
 
   // Load on open and whenever the model changes.
@@ -219,7 +217,7 @@ Item {
     statusText = ""
     statusKind = ""
     loadProc.command = ["gufo-store", "settings", modelId, "--json"]
-    loadProc.started()
+    loadProc.running = true
   }
 
   // ---- the modal: scrim + card ----
