@@ -1,0 +1,443 @@
+// Run-settings editor for one local model, opened from the agents panel's
+// gear button. A friendlier surface over `gufo-store set`: one-click presets,
+// plain-language sections, and controls that match what the engine actually
+// accepts. Saving regenerates the model's systemd unit; gufo-store restarts a
+// running model so the change takes effect immediately. Reset restores the
+// runner defaults.
+import QtQuick
+import QtQuick.Controls
+import Quickshell
+import Quickshell.Io
+import qs.Commons
+import qs.Commons as Commons
+import qs.Ui
+
+Item {
+  id: root
+
+  // Handed over by the panel: the model being edited (a local-model state with
+  // `recipe`/`name`, or a line ref with `target`) and the theme tokens.
+  property var model: null
+  property bool opened: false
+  property QtObject bar: null
+  property color foreground: Commons.Color.foreground
+  property color accent: Commons.Color.accent
+  property color dim: Qt.darker(foreground, 1.55)
+  property color surface: Commons.Color.popups.background
+  property string fontFamily: Style.font.family
+
+  signal closed()
+
+  readonly property string modelId: model ? String(model.recipe || model.target || "") : ""
+  readonly property string modelName: model ? String(model.name || model.recipe || model.target || "") : ""
+
+  // ---- draft: what the form shows, committed on Save ----
+  property int dCtx: 0
+  property int dMaxTokens: -1
+  property string dThink: "auto"
+  property string dEffort: "medium"
+  property int dBudget: -1
+  property bool dYarn: false
+  property string dCacheRam: "off"      // "off" or a byte count as a string
+  property int dSessions: 0
+  property int dSeed: -1
+  property string dMinP: "0.05"
+  property string dRepeatPenalty: "1.10"
+  property string dExtra: ""
+
+  property bool advancedOpen: false
+  property bool loaded: false
+  property bool busy: false
+  property string statusText: ""
+  property string statusKind: ""        // "" | "ok" | "err"
+
+  // ---- one-click presets ----
+  readonly property var presets: [
+    { name: "Balanced",     ctx: 0,     maxTokens: 2048, think: "auto", effort: "medium", budget: -1,   yarn: false, cacheRam: "off",        sessions: 0, seed: -1, minP: "0.05", repeatPenalty: "1.10", extra: "" },
+    { name: "Long context", ctx: 32768, maxTokens: 4096, think: "auto", effort: "high",   budget: -1,   yarn: true,  cacheRam: "off",        sessions: 0, seed: -1, minP: "0.05", repeatPenalty: "1.10", extra: "" },
+    { name: "Speed first",  ctx: 4096,  maxTokens: 1024, think: "off",  effort: "low",    budget: 0,    yarn: false, cacheRam: "2147483648", sessions: 4, seed: -1, minP: "0.05", repeatPenalty: "1.05", extra: "" },
+    { name: "Thinking",     ctx: 16384, maxTokens: 8192, think: "on",   effort: "high",   budget: 8192, yarn: false, cacheRam: "off",        sessions: 0, seed: -1, minP: "0.05", repeatPenalty: "1.10", extra: "" }
+  ]
+
+  function applyPreset(p) {
+    dCtx = p.ctx; dMaxTokens = p.maxTokens; dThink = p.think; dEffort = p.effort
+    dBudget = p.budget; dYarn = p.yarn; dCacheRam = p.cacheRam; dSessions = p.sessions
+    dSeed = p.seed; dMinP = p.minP; dRepeatPenalty = p.repeatPenalty; dExtra = p.extra
+    statusText = "Preset “" + p.name + "” — press Save to apply"
+    statusKind = ""
+  }
+
+  // ---- RAM-cache label <-> byte value ----
+  readonly property var cacheRamOptions: ["off", "1 GiB", "2 GiB", "4 GiB", "8 GiB"]
+  function cacheRamLabel(v) {
+    if (v === "off" || v === "" || v === "0") return "off"
+    var n = Number(v)
+    var gi = Math.round(n / 1073741824)
+    if (gi > 0 && Math.abs(n - gi * 1073741824) < 1073741824 * 0.25) return gi + " GiB"
+    return "off"
+  }
+  function cacheRamFromLabel(label) {
+    switch (label) {
+      case "1 GiB": return "1073741824"
+      case "2 GiB": return "2147483648"
+      case "4 GiB": return "4294967296"
+      case "8 GiB": return "8589934592"
+      default: return "off"
+    }
+  }
+
+  // ---- what Save will change, in plain language ----
+  readonly property string summary: {
+    var parts = []
+    parts.push(dCtx > 0 ? "ctx " + dCtx : "ctx auto")
+    parts.push(dMaxTokens >= 0 ? "max tokens " + dMaxTokens : "max tokens unlimited")
+    if (dThink === "off") parts.push("thinking off")
+    else parts.push("thinking " + dThink + " · " + dEffort
+      + (dBudget > 0 ? " · budget " + dBudget : (dBudget === 0 ? " · budget off" : "")))
+    if (dYarn) parts.push("YaRN on")
+    if (dCacheRam !== "off") parts.push("RAM cache " + cacheRamLabel(dCacheRam))
+    if (dSessions > 0) parts.push("sessions " + dSessions)
+    if (dSeed >= 0) parts.push("seed " + dSeed)
+    var ex = dExtra.trim()
+    if (ex !== "") parts.push("extra " + ex)
+    return parts.join("   ·   ")
+  }
+
+  // ---- load the model's current settings ----
+  Process {
+    id: loadProc
+    stdoutStderrSplit: true
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var txt = String(text).trim()
+        root.loaded = true
+        if (!txt) return
+        try {
+          const g = (JSON.parse(txt).gufo) || {}
+          root.dCtx = Number(g.ctx) || 0
+          root.dMaxTokens = g.max_tokens === undefined || g.max_tokens === null ? -1 : Number(g.max_tokens)
+          root.dThink = g.think || "auto"
+          root.dEffort = g.reasoning_effort || "medium"
+          root.dBudget = g.reasoning_budget === undefined || g.reasoning_budget === null ? -1 : Number(g.reasoning_budget)
+          root.dYarn = g.yarn === true
+          root.dCacheRam = g.cache_ram === undefined || g.cache_ram === null || g.cache_ram === "" ? "off" : String(g.cache_ram)
+          root.dSessions = Number(g.sessions) || 0
+          root.dSeed = g.seed === undefined || g.seed === null ? -1 : Number(g.seed)
+          root.dMinP = g.min_p === undefined || g.min_p === null ? "0.05" : String(g.min_p)
+          root.dRepeatPenalty = g.repeat_penalty === undefined || g.repeat_penalty === null ? "1.10" : String(g.repeat_penalty)
+          root.dExtra = g.extra === undefined || g.extra === null ? "" : String(g.extra)
+        } catch (e) {
+          root.statusText = "Could not read the current settings"
+          root.statusKind = "err"
+        }
+      }
+    }
+    onExited: root.busy = false
+  }
+
+  // ---- save / reset ----
+  Process {
+    id: saveProc
+    stdoutStderrSplit: true
+    stderr: StdioCollector { id: saveErr }
+    onExited: function(code) {
+      root.busy = false
+      if (code === 0) {
+        root.statusText = "Saved — a running model restarts with the new settings"
+        root.statusKind = "ok"
+        loadProc.command = ["gufo-store", "settings", root.modelId, "--json"]
+        loadProc.started()
+        closeTimer.start()
+      } else {
+        root.statusText = String(saveErr.text).trim() || "Save failed"
+        root.statusKind = "err"
+      }
+    }
+  }
+  Process {
+    id: resetProc
+    stdoutStderrSplit: true
+    stderr: StdioCollector { id: resetErr }
+    onExited: function(code) {
+      root.busy = false
+      if (code === 0) {
+        root.statusText = "Reset to the model's defaults"
+        root.statusKind = "ok"
+        loadProc.command = ["gufo-store", "settings", root.modelId, "--json"]
+        loadProc.started()
+      } else {
+        root.statusText = String(resetErr.text).trim() || "Reset failed"
+        root.statusKind = "err"
+      }
+    }
+  }
+  Timer { id: closeTimer; interval: 1100; repeat: false; onTriggered: root.closed() }
+
+  function doSave() {
+    if (root.busy || root.modelId === "") return
+    root.busy = true
+    root.statusText = "Saving…"
+    root.statusKind = ""
+    var args = ["gufo-store", "set", root.modelId, "--runner", "gufo",
+      "--ctx", String(root.dCtx),
+      "--max-tokens", String(root.dMaxTokens),
+      "--think", root.dThink,
+      "--reasoning-effort", root.dEffort,
+      "--reasoning-budget", String(root.dBudget),
+      "--yarn", root.dYarn ? "on" : "off",
+      "--cache-ram", root.dCacheRam,
+      "--sessions", String(root.dSessions),
+      "--seed", String(root.dSeed)]
+    if (root.dMinP.trim() !== "") args.push("--min-p", root.dMinP.trim())
+    if (root.dRepeatPenalty.trim() !== "") args.push("--repeat-penalty", root.dRepeatPenalty.trim())
+    if (root.dExtra.trim() !== "") args.push("--extra", root.dExtra.trim())
+    saveProc.command = args
+    saveProc.started()
+  }
+
+  function doReset() {
+    if (root.busy || root.modelId === "") return
+    root.busy = true
+    root.statusText = "Resetting…"
+    root.statusKind = ""
+    resetProc.command = ["gufo-store", "set", root.modelId, "--runner", "gufo", "--reset"]
+    resetProc.started()
+  }
+
+  // Load on open and whenever the model changes.
+  onOpenedChanged: if (opened) reload()
+  onModelChanged: if (opened) reload()
+
+  // While the editor is open the panel blocks its own keys, so Escape and
+  // Return reach the editor instead of driving the panel cursor.
+  Keys.onEscapePressed: function(event) { root.closed(); event.accepted = true }
+  Keys.onReturnPressed: function(event) { if (root.loaded && !root.busy) root.doSave(); event.accepted = true }
+  function reload() {
+    if (modelId === "") return
+    loaded = false
+    statusText = ""
+    statusKind = ""
+    loadProc.command = ["gufo-store", "settings", modelId, "--json"]
+    loadProc.started()
+  }
+
+  // ---- the modal: scrim + card ----
+  visible: opened
+  opacity: opened ? 1 : 0
+
+  Rectangle {
+    anchors.fill: parent
+    color: Qt.rgba(0, 0, 0, 0.45)
+    MouseArea { anchors.fill: parent; onClicked: root.closed() }
+  }
+
+  BorderSurface {
+    id: card
+    anchors.centerIn: parent
+    width: Math.min(parent.width - Style.space(28), Style.space(680))
+    height: Math.min(parent.height - Style.space(28), implicitHeight)
+    color: root.surface
+    borderSpec: Border.localOrSurfaceSpec("popups", "border", Commons.Color.popups.border, Commons.Color.popups.border, Style.normalBorderWidth)
+    radius: Style.cornerRadius
+    padding: Style.spacing.popupPadding
+
+    Column {
+      id: cardColumn
+      width: parent.width
+      spacing: Style.space(12)
+
+      Row {
+        width: parent.width
+        spacing: Style.space(8)
+        Column {
+          width: parent.width - Style.space(44)
+          spacing: Style.space(2)
+          Text { text: "Run settings"; color: root.foreground; font.family: root.fontFamily; font.pixelSize: Style.font.title; font.bold: true; textFormat: Text.PlainText }
+          Text { text: root.modelName; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; width: parent.width; elide: Text.ElideRight; textFormat: Text.PlainText }
+        }
+        Button { text: "󰅖"; tooltipText: "Close"; foreground: root.dim; onClicked: root.closed() }
+      }
+
+      PanelSeparator { width: parent.width; foreground: root.dim }
+
+      Column {
+        width: parent.width
+        spacing: Style.space(6)
+        PanelSectionHeader { text: "Presets"; width: parent.width }
+        Row {
+          spacing: Style.space(8)
+          Button { text: "Balanced";     bordered: true; foreground: root.foreground; onClicked: root.applyPreset(root.presets[0]) }
+          Button { text: "Long context"; bordered: true; foreground: root.foreground; onClicked: root.applyPreset(root.presets[1]) }
+          Button { text: "Speed first";  bordered: true; foreground: root.foreground; onClicked: root.applyPreset(root.presets[2]) }
+          Button { text: "Thinking";     bordered: true; foreground: root.foreground; onClicked: root.applyPreset(root.presets[3]) }
+        }
+      }
+
+      Flickable {
+        id: bodyFlick
+        width: parent.width
+        height: Math.min(contentColumn.implicitHeight, Style.space(430))
+        contentHeight: contentColumn.implicitHeight
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+        Column {
+          id: contentColumn
+          width: parent.width
+          spacing: Style.space(14)
+
+          Column {
+            width: parent.width
+            spacing: Style.space(8)
+            PanelSectionHeader { text: "Context & length"; width: parent.width }
+            Row {
+              spacing: Style.space(16)
+              NumberField {
+                label: "Context (tokens)"; from: 0; to: 2097152; stepSize: 1024
+                value: root.dCtx; foreground: root.foreground; accent: root.accent; fontFamily: root.fontFamily
+                onModified: function(v) { root.dCtx = v }
+              }
+              NumberField {
+                label: "Max new tokens"; from: -1; to: 1048576; stepSize: 256
+                value: root.dMaxTokens; foreground: root.foreground; accent: root.accent; fontFamily: root.fontFamily
+                onModified: function(v) { root.dMaxTokens = v }
+              }
+            }
+            Text { width: parent.width; text: "0 context uses the model's native length · -1 max tokens generates until the context fills"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; wrapMode: Text.WordWrap; textFormat: Text.PlainText }
+          }
+
+          Column {
+            width: parent.width
+            spacing: Style.space(8)
+            PanelSectionHeader { text: "Thinking"; width: parent.width }
+            Row {
+              spacing: Style.space(16)
+              Dropdown {
+                label: "Reasoning"; options: ["auto", "on", "off"]
+                value: root.dThink; foreground: root.foreground; fontFamily: root.fontFamily
+                onChanged: function(v) { root.dThink = v }
+              }
+              Dropdown {
+                label: "Effort"; options: ["auto", "minimal", "low", "medium", "high", "xhigh", "max"]
+                value: root.dEffort; foreground: root.foreground; fontFamily: root.fontFamily
+                onChanged: function(v) { root.dEffort = v }
+              }
+              NumberField {
+                label: "Budget"; from: -1; to: 1048576; stepSize: 512
+                value: root.dBudget; foreground: root.foreground; accent: root.accent; fontFamily: root.fontFamily
+                onModified: function(v) { root.dBudget = v }
+              }
+            }
+            Text { width: parent.width; text: "Budget: -1 unlimited · 0 off · tokens spent reasoning before an answer is forced"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; wrapMode: Text.WordWrap; textFormat: Text.PlainText }
+          }
+
+          Column {
+            width: parent.width
+            spacing: Style.space(8)
+            PanelSectionHeader { text: "Memory & speed"; width: parent.width }
+            Toggle {
+              width: parent.width
+              label: "YaRN long context"
+              description: "Stretch the context window beyond the model's native length"
+              foreground: root.foreground; accent: root.accent; fontFamily: root.fontFamily
+              checked: root.dYarn
+              onClicked: root.dYarn = !root.dYarn
+            }
+            Row {
+              spacing: Style.space(16)
+              Dropdown {
+                label: "RAM cache"; options: root.cacheRamOptions
+                value: root.cacheRamLabel(root.dCacheRam)
+                foreground: root.foreground; fontFamily: root.fontFamily
+                onChanged: function(v) { root.dCacheRam = root.cacheRamFromLabel(v) }
+              }
+              NumberField {
+                label: "GPU sessions"; from: 0; to: 64; stepSize: 1
+                value: root.dSessions; foreground: root.foreground; accent: root.accent; fontFamily: root.fontFamily
+                onModified: function(v) { root.dSessions = v }
+              }
+            }
+            Text { width: parent.width; text: "0 sessions is automatic · RAM cache keeps the model hot in memory"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; wrapMode: Text.WordWrap; textFormat: Text.PlainText }
+          }
+
+          Column {
+            width: parent.width
+            spacing: Style.space(8)
+            PanelSectionHeader { text: "Advanced"; width: parent.width }
+            Button {
+              text: root.advancedOpen ? "Hide advanced" : "Show advanced"
+              bordered: true; foreground: root.dim
+              onClicked: root.advancedOpen = !root.advancedOpen
+            }
+            Column {
+              visible: root.advancedOpen
+              width: parent.width
+              spacing: Style.space(10)
+
+              NumberField {
+                label: "Seed"; from: -1; to: 2147483647; stepSize: 1
+                value: root.dSeed; foreground: root.foreground; accent: root.accent; fontFamily: root.fontFamily
+                onModified: function(v) { root.dSeed = v }
+              }
+              Column {
+                width: parent.width
+                spacing: Style.space(4)
+                Text { text: "Min-p"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; textFormat: Text.PlainText }
+                TextField { width: parent.width; text: root.dMinP; foreground: root.foreground; accent: root.accent; onTextEdited: root.dMinP = text }
+              }
+              Column {
+                width: parent.width
+                spacing: Style.space(4)
+                Text { text: "Repeat penalty"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; textFormat: Text.PlainText }
+                TextField { width: parent.width; text: root.dRepeatPenalty; foreground: root.foreground; accent: root.accent; onTextEdited: root.dRepeatPenalty = text }
+              }
+              Column {
+                width: parent.width
+                spacing: Style.space(4)
+                Text { text: "Extra server flags"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; textFormat: Text.PlainText }
+                TextField { width: parent.width; text: root.dExtra; placeholderText: "--no-mmap --grc 0"; foreground: root.foreground; accent: root.accent; onTextEdited: root.dExtra = text }
+              }
+              Text { width: parent.width; text: "Seed -1 is random · extra flags are passed to the server verbatim"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; wrapMode: Text.WordWrap; textFormat: Text.PlainText }
+            }
+          }
+        }
+      }
+
+      PanelSeparator { width: parent.width; foreground: root.dim }
+
+      Column {
+        width: parent.width
+        spacing: Style.space(6)
+        PanelSectionHeader { text: "This will change"; width: parent.width }
+        Text {
+          width: parent.width
+          text: root.loaded ? root.summary : "Loading current settings…"
+          textFormat: Text.PlainText
+          color: root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          wrapMode: Text.WordWrap
+        }
+        Text {
+          visible: root.statusText !== ""
+          width: parent.width
+          text: root.statusText
+          textFormat: Text.PlainText
+          color: root.statusKind === "err" ? Commons.Color.urgent : (root.statusKind === "ok" ? Commons.Color.accent : root.dim)
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          wrapMode: Text.WordWrap
+        }
+      }
+
+      Row {
+        width: parent.width
+        spacing: Style.space(8)
+        Item { width: parent.width; height: 1 }   // spacer pushes the buttons right
+        Button { text: "Reset"; bordered: true; foreground: root.dim; enabled: !root.busy; onClicked: root.doReset() }
+        Button { text: "Save"; selected: true; foreground: root.foreground; enabled: !root.busy && root.loaded; onClicked: root.doSave() }
+      }
+    }
+  }
+}

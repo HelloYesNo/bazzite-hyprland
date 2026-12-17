@@ -207,7 +207,25 @@ for t in qmllint qml; do
     fi
 done
 
-### 9. Existing accounts
+### 9. Agents-panel run-settings editor
+## Adds a gear button to each local-model line in the agents panel that opens
+## LocalModelSettings.qml, a friendlier per-model editor over `gufo-store set`:
+## one-click presets, plain-language sections, and controls for context,
+## thinking, memory and speed, with a change summary before saving. Saving
+## regenerates the model's systemd unit and restarts a running model; Reset
+## restores the runner defaults. Patched into the read-only shell like the bar
+## margin in section 6, via a guarded, idempotent patcher that reports an
+## upstream Panel.qml change rather than mis-patching it.
+AGENTS_DIR=/usr/share/omarchy/shell/plugins/agents
+PANEL_QML=$AGENTS_DIR/Panel.qml
+if [[ -f $PANEL_QML && -f "$EX"/LocalModelSettings.qml && -f "$EX"/agents-panel-settings-patch.py ]]; then
+    python3 "$EX"/agents-panel-settings-patch.py "$PANEL_QML" "$EX"/LocalModelSettings.qml \
+        || echo "note: agents Panel.qml patch skipped (anchor changed upstream)" >&2
+else
+    echo "note: agents Panel.qml or the run-settings editor/patcher missing; gear not added" >&2
+fi
+
+### 10. Existing accounts
 ## /etc/skel only covers accounts created later. An existing account gets the
 ## same stack by copying once:
 ##   mkdir -p ~/.config/omarchy/bar/modules
