@@ -96,7 +96,7 @@ gufo-store -- model store: run downloaded GGUF models with gufo or Unsloth Studi
       --repeat-penalty N  gufo: repetition penalty
       --yarn on|off       gufo: YaRN long-context scaling (--enable-yarn)
       --cache-ram V       gufo: RAM-cache budget in bytes, or off (--cache-ram-bytes)
-      --sessions N        gufo: preallocated GPU request sessions (-j)
+      --sessions N        gufo: preallocated GPU request sessions (-j); 0 = automatic
       --extra "FLAGS"     extra server flags appended verbatim (both runners)
       --reset             clear the model's saved settings (back to runner defaults)
       --preset-save NAME  save the model's current settings as a named preset
@@ -659,7 +659,11 @@ render_unit() {
         repen=$(jq -r '.repeat_penalty // empty' <<<"$settings")
         if [ -n "$repen" ]; then flags+=(--repeat-penalty "$repen"); fi
         sessions=$(jq -r '.sessions // empty' <<<"$settings")
-        if [ -n "$sessions" ]; then flags+=(--sessions "$sessions"); fi
+        # 0 means "automatic": gufo rejects a zero session count ("server
+        # limits must be positive"), so omit the flag entirely. The editor's
+        # "0 sessions" default/presets rely on this, and storing 0 also lets a
+        # later save clear a previously-set count via merge-overwrite.
+        if [ -n "$sessions" ] && [ "$sessions" != "0" ]; then flags+=(--sessions "$sessions"); fi
         cacharam=$(jq -r '.cache_ram // empty' <<<"$settings")
         if [ -n "$cacharam" ]; then flags+=(--cache-ram-bytes "$cacharam"); fi
         yarn=$(jq -r '.yarn // false' <<<"$settings")
@@ -1123,6 +1127,9 @@ cmd_set() {
     fi
     if [ -n "$think" ]; then
         case "$think" in on|off|auto) ;; *) echo "--think must be on|off|auto" >&2; exit 1 ;; esac
+    fi
+    if [ -n "$sessions" ]; then
+        case "$sessions" in *[!0-9]*) echo "--sessions must be a whole number (0 = automatic)" >&2; exit 1 ;; esac
     fi
 
     # --preset-save: capture the model's current settings under a name. The
