@@ -651,7 +651,9 @@ render_unit() {
         think=$(jq -r '.think // empty' <<<"$settings")
         if [ -n "$think" ]; then flags+=(--think "$think"); fi
         effort=$(jq -r '.reasoning_effort // empty' <<<"$settings")
-        if [ -n "$effort" ]; then flags+=(--reasoning-effort "$effort"); fi
+        # gufo refuses --reasoning-effort while --think is off ("cannot be set
+        # while --think is off"), so only emit it when reasoning is not disabled.
+        if [ -n "$effort" ] && [ "$think" != "off" ]; then flags+=(--reasoning-effort "$effort"); fi
         seed=$(jq -r '.seed // empty' <<<"$settings")
         if [ -n "$seed" ]; then flags+=(--seed "$seed"); fi
         minp=$(jq -r '.min_p // empty' <<<"$settings")

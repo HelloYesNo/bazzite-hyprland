@@ -182,12 +182,13 @@ Item {
       "--ctx", String(root.dCtx),
       "--max-tokens", String(root.dMaxTokens),
       "--think", root.dThink,
-      "--reasoning-effort", root.dEffort,
       "--reasoning-budget", String(root.dBudget),
       "--yarn", root.dYarn ? "on" : "off",
       "--cache-ram", root.dCacheRam,
       "--sessions", String(root.dSessions),
       "--seed", String(root.dSeed)]
+    // gufo rejects --reasoning-effort while --think is off, so never send it.
+    if (root.dThink !== "off") args.push("--reasoning-effort", root.dEffort)
     if (root.dMinP.trim() !== "") args.push("--min-p", root.dMinP.trim())
     if (root.dRepeatPenalty.trim() !== "") args.push("--repeat-penalty", root.dRepeatPenalty.trim())
     if (root.dExtra.trim() !== "") args.push("--extra", root.dExtra.trim())
@@ -330,6 +331,7 @@ Item {
               }
             }
             Text { width: parent.width; text: "Budget: -1 unlimited · 0 off · tokens spent reasoning before an answer is forced"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; wrapMode: Text.WordWrap; textFormat: Text.PlainText }
+            Text { visible: root.dThink === "off"; width: parent.width; text: "Reasoning effort is ignored while reasoning is off"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; wrapMode: Text.WordWrap; textFormat: Text.PlainText }
           }
 
           Column {
