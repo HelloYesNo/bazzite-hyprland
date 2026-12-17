@@ -1133,6 +1133,12 @@ cmd_set() {
     if [ -n "$sessions" ]; then
         case "$sessions" in *[!0-9]*) echo "--sessions must be a whole number (0 = automatic)" >&2; exit 1 ;; esac
     fi
+    if [ -n "$minp" ] && ! [[ "$minp" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+        echo "--min-p must be a number" >&2; exit 1
+    fi
+    if [ -n "$repen" ] && ! [[ "$repen" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+        echo "--repeat-penalty must be a number" >&2; exit 1
+    fi
 
     # --preset-save: capture the model's current settings under a name. The
     # model's own settings (and therefore its unit) do not change, so there is

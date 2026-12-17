@@ -387,12 +387,14 @@ Item {
                 spacing: Style.space(4)
                 Text { text: "Min-p"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; textFormat: Text.PlainText }
                 TextField { width: parent.width; text: root.dMinP; foreground: root.foreground; accent: root.accent; onTextEdited: root.dMinP = text }
+                Text { text: "0 to 1 · default 0.05"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; textFormat: Text.PlainText }
               }
               Column {
                 width: parent.width
                 spacing: Style.space(4)
                 Text { text: "Repeat penalty"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; textFormat: Text.PlainText }
                 TextField { width: parent.width; text: root.dRepeatPenalty; foreground: root.foreground; accent: root.accent; onTextEdited: root.dRepeatPenalty = text }
+                Text { text: "1 or higher · default 1.10"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; textFormat: Text.PlainText }
               }
               Column {
                 width: parent.width
