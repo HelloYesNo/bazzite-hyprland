@@ -3,17 +3,25 @@ FROM scratch AS ctx
 COPY build_files /
 
 # Base Image
-## NVIDIA variant of the Bazzite deck base: the same deck desktop / Game-Mode
-# machinery as bazzite-deck-gnome, but carrying the proprietary NVIDIA driver
-# stack a GTX 1050 Ti (Pascal, GP107) requires. Bazzite's -nvidia-open/NVK
-# variant does not support Pascal, so this image must use the -nvidia tag.
-FROM ghcr.io/ublue-os/bazzite-deck-nvidia:stable
-# Clean Hyprland image: Bazzite deck base (NVIDIA) + the Hyprland/Omarchy desktop
-# stack, Omarchy's Hyprland config (keybindings, themes, helpers), and the
-# Rust/C++/Vulkan dev toolchains. Boots into Desktop Mode (Hyprland). The
-# AMD-only local-LLM layer (gufo engine + ROCm HIP toolchain + the gufo-store
-# model tooling) is dropped on this branch: it targets an NVIDIA GPU, where
-# gufo/ROCm cannot run.
+## Bazzite's GNOME + NVIDIA base. The GTX 1050 Ti is a Pascal GPU (GP107), and
+# Pascal has no GSP -- the open NVIDIA kernel module (the nvidia-open flavor)
+# requires GSP firmware and simply refuses to bind it, which is why the
+# bazzite-deck-nvidia / -nvidia-open bases left nvidia-smi dead on this laptop.
+# Pascal/Maxwell/Volta are supported only by the proprietary driver, which
+# Bazzite ships as the nvidia-lts flavor (the 580.x branch, the last one
+# supporting pre-Turing GPUs) on the bazzite-nvidia / bazzite-gnome-nvidia tags.
+# The GNOME variant is used so remove-gnome.sh strips the desktop stack down to
+# Hyprland, matching the main branch's deck-gnome layout. Trade-off: this base
+# is not a deck image, so it carries no SDDM / bazzite-autologin / steamosctl /
+# gamescope session -- login is GDM (see desktop-mode.sh) and Game Mode is not
+# available.
+FROM ghcr.io/ublue-os/bazzite-gnome-nvidia:stable
+# Clean Hyprland image: Bazzite GNOME NVIDIA base (nvidia-lts, proprietary
+# Pascal driver) + the Hyprland/Omarchy desktop stack, Omarchy's Hyprland config
+# (keybindings, themes, helpers), and the Rust/C++/Vulkan dev toolchains. Boots
+# into Hyprland via GDM autologin. The AMD-only local-LLM layer (gufo engine +
+# ROCm HIP toolchain + the gufo-store model tooling) is dropped on this branch:
+# it targets an NVIDIA GPU, where gufo/ROCm cannot run.
 
 ## Other possible base images include:
 # FROM ghcr.io/ublue-os/bazzite:latest
@@ -56,13 +64,12 @@ RUN --mount=type=bind,from=ctx,source=/hyprland-install.sh,target=/tmp/hyprland-
     bash /tmp/hyprland-install.sh
 
 ### Remove the GNOME desktop
-## The deck base carries the GNOME desktop stack; this image's desktop is
-## Hyprland. Removing the GNOME stack also frees org.freedesktop.secrets from
-## gnome-keyring so oo7-daemon (the image's secret service) starts cleanly.
-## The removal is guarded (absent packages are skipped), so it is a no-op on a
-## base that does not ship GNOME.
-## Verified in a throwaway container: Game Mode (gamescope) sessions, SDDM,
-## steamosctl and the Hyprland stack all survive the removal.
+## This base (bazzite-gnome-nvidia) is a silverblue/GNOME image, so the GNOME
+## desktop stack ships in it; this image's desktop is Hyprland. Removing the
+## GNOME stack also frees org.freedesktop.secrets from gnome-keyring so
+## oo7-daemon (the image's secret service) starts cleanly. GDM is the display
+## manager here and must survive the removal -- remove-gnome.sh guards it.
+## The removal is guarded (absent packages are skipped).
 RUN --mount=type=bind,from=ctx,source=/remove-gnome.sh,target=/tmp/remove-gnome.sh \
     --mount=type=cache,dst=/var/cache \
     --mount=type=tmpfs,dst=/tmp \
@@ -101,22 +108,19 @@ RUN --mount=type=bind,from=ctx,source=/omarchy-apps.sh,target=/tmp/omarchy-apps.
     --mount=type=tmpfs,dst=/tmp \
     bash /tmp/omarchy-apps.sh
 
-### Make Hyprland the default Desktop Mode session (not GNOME)
-## Bazzite's own machinery defaults non-kinoite bases to gnome.desktop, both in
-## the SDDM autologin file and when switching from Game Mode to Desktop Mode.
-## This overrides all of that, so Desktop Mode is Hyprland everywhere.
+### Make Hyprland the login session (GDM autologin)
+## The nvidia-lts base is not a deck image: no SDDM, no bazzite-autologin, no
+## steamosctl. The display manager is GDM. This installs the Hyprland session
+## entry and a boot-time oneshot that autologs the first user into Hyprland, so
+## the laptop lands on the Omarchy desktop instead of a bare GDM prompt.
 RUN --mount=type=bind,from=ctx,source=/desktop-mode.sh,target=/tmp/desktop-mode.sh \
     bash /tmp/desktop-mode.sh
 
-### Keep Game Mode launchable when switching from Desktop Mode
-## Omarchy's Hyprland autostart pushes the desktop session's WAYLAND_DISPLAY
-## into the systemd user manager, and SDDM starts the Game Mode session as a
-## user service that inherits it -- gamescope then exits trying to reconnect to
-## the dead socket, and gamescope-session-plus's crash recovery bounces the
-## switch straight back to Hyprland. See build_files/gamemode-session-fix.sh
-## for the full mechanism and the patch it applies to the session script.
-RUN --mount=type=bind,from=ctx,source=/gamemode-session-fix.sh,target=/tmp/gamemode-session-fix.sh \
-    bash /tmp/gamemode-session-fix.sh
+### Game Mode is not available on this base
+## The nvidia-lts base carries no gamescope session (that machinery is deck-only),
+## so the old gamemode-session-fix patch has nothing to patch and is dropped. The
+## "Back to Gaming Mode" menu row stays hidden behind its steamosctl guard in
+## back-to-gaming-mode.sh.
 
 ### Omarchy 4.x Hyprland config + Quickshell shell
 ## Installs Omarchy's Lua Hyprland config, its themes, the Quickshell shell

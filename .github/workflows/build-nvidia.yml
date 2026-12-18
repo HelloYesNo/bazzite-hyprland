@@ -6,8 +6,10 @@
 # ghcr.io/<owner>/bazzite-hyprland, while this workflow builds the NVIDIA
 # image off the `nvidia` branch and publishes it as
 # ghcr.io/<owner>/bazzite-hyprland-nvidia. The Containerfile on this branch is
-# based on ghcr.io/ublue-os/bazzite-deck-nvidia (proprietary NVIDIA driver, the
-# variant a Pascal GTX 1050 Ti requires) and drops the AMD-only local-LLM layer.
+# based on ghcr.io/ublue-os/bazzite-gnome-nvidia: the nvidia-lts flavor ships
+# the proprietary 580.x driver branch (the last one supporting pre-Turing GPUs),
+# which a Pascal GTX 1050 Ti requires -- the nvidia-open flavor on the deck-nvidia
+# base cannot bind it (Pascal has no GSP). Drops the AMD-only local-LLM layer.
 name: Build NVIDIA image
 on:
   push:

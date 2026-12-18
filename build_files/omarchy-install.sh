@@ -265,7 +265,7 @@ hl.on("hyprland.start", function()
 end)
 EOF
 
-### Session entry so GDM lists it (bazzite-deck-gnome uses GDM, not SDDM)
+### Session entry so the display manager lists it (this base's DM is GDM)
 if [[ ! -f /usr/share/wayland-sessions/hyprland.desktop ]]; then
     mkdir -p /usr/share/wayland-sessions
     cat > /usr/share/wayland-sessions/hyprland.desktop <<'EOF'

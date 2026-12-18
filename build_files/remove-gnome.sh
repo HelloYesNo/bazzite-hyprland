@@ -1,16 +1,17 @@
 #!/usr/bin/bash
 # Remove the GNOME desktop stack from the image.
 #
-# The deck base carries the GNOME desktop stack (this branch builds on
-# bazzite-deck-nvidia). This image uses Hyprland (Omarchy config) as the
-# desktop, and GNOME is unwanted:
-#   - gnome.desktop shows up as an autologin/session target (SDDM, steamosctl),
+# This branch builds on bazzite-gnome-nvidia, a silverblue/GNOME base, so the
+# GNOME desktop stack ships in the image. This image uses Hyprland (Omarchy
+# config) as the desktop, and GNOME is unwanted:
+#   - gnome.desktop would show up as a login/session target,
 #   - gnome-keyring-daemon grabs org.freedesktop.secrets on the D-Bus, which
 #     makes oo7-daemon (the image's secret service) fail with NameTaken.
 #
-# Verified in a throwaway container before shipping: the gamescope (Game Mode)
-# sessions, steamosctl, SDDM, oo7 and the Hyprland stack all survive the
-# removal. gdm goes along as a dependency; SDDM is the display manager here.
+# GDM is the display manager on this (non-deck) base and must survive the
+# removal -- it is what logs the user into Hyprland (see desktop-mode.sh). It
+# is in neither removal list; the guard at the bottom reinstalls it in case the
+# dependency solver ever takes it out.
 
 set -ouex pipefail
 
@@ -64,6 +65,12 @@ fi
 
 # Belt and braces: make sure no gnome session file can be picked up.
 rm -f /usr/share/wayland-sessions/gnome.desktop /usr/share/xsessions/gnome.desktop
+
+## GDM is this image's display manager; make sure the GNOME-stack removal never
+## took it out (it is what starts the Hyprland session). No-op when intact.
+if ! rpm -q gdm >/dev/null 2>&1; then
+    dnf5 install -y gdm
+fi
 
 # The secret service belongs to oo7 now. Mask nothing -- oo7-daemon.service is
 # dbus-activated on org.freedesktop.secrets and, with gnome-keyring gone, it is
