@@ -266,13 +266,16 @@ end)
 EOF
 
 ### Session entry so the display manager lists it (this base's DM is GDM)
+## Exec points at the session launcher desktop-mode.sh installs, which seeds the
+## Omarchy user config before Hyprland starts (see omarchy-hyprland-session
+## there). This fallback only writes the entry when that file is somehow absent.
 if [[ ! -f /usr/share/wayland-sessions/hyprland.desktop ]]; then
     mkdir -p /usr/share/wayland-sessions
     cat > /usr/share/wayland-sessions/hyprland.desktop <<'EOF'
 [Desktop Entry]
 Name=Hyprland (Omarchy)
 Comment=Omarchy-style Hyprland session
-Exec=Hyprland
+Exec=/usr/libexec/omarchy-hyprland-session
 Type=Application
 DesktopNames=Hyprland
 EOF
@@ -327,8 +330,11 @@ chmod 0644 /etc/profile.d/omarchy.sh
 ## The overrides load after Omarchy's defaults, so image updates can improve
 ## the defaults without rewriting ~/.config/hypr.
 ##
-## An account that already has ~/.config/hypr is NOT touched by /etc/skel --
-## back the old one up and copy this skeleton in by hand if you want it:
+## An account that already has ~/.config/hypr is NOT touched by /etc/skel. The
+## session launcher (desktop-mode.sh) seeds the packaged config for accounts
+## whose hyprland.lua is still Hyprland's auto-generated example, so an upgraded
+## account picks up the Omarchy desktop on its next login with no manual step;
+## a hand-written config is left alone. To start over by hand:
 ##   mv ~/.config/hypr ~/.config/hypr.bak && cp -r /etc/skel/.config/hypr ~/.config/
 mkdir -p /etc/skel/.config/hypr /etc/skel/.config/omarchy
 cp "$OMARCHY_PATH"/config/hypr/hyprland.lua \

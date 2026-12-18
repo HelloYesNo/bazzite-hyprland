@@ -73,12 +73,16 @@ if [[ -f /usr/share/wayland-sessions/hyprland.desktop ]]; then
 else
     echo "✗ Warning: Hyprland session file not found at /usr/share/wayland-sessions/hyprland.desktop"
     echo "Creating minimal Hyprland desktop entry..."
+    ## This runs before Hyprland is installed and before desktop-mode.sh, which
+    ## rewrites this entry authoritatively (Exec pointing at the session launcher
+    ## that seeds the Omarchy user config). The Exec below matches that launcher so
+    ## a stray fallback still seeds the config instead of launching bare Hyprland.
     mkdir -p /usr/share/wayland-sessions
     cat > /usr/share/wayland-sessions/hyprland.desktop << 'EOF'
 [Desktop Entry]
 Name=Hyprland
 Comment=An intelligent dynamic tiling Wayland compositor
-Exec=Hyprland
+Exec=/usr/libexec/omarchy-hyprland-session
 Type=Application
 EOF
     echo "Created Hyprland desktop entry"
