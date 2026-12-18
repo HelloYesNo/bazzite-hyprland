@@ -1,9 +1,0 @@
-[Unit]
-Description=Sync local model speed into the agents panel every 2 seconds
-
-[Timer]
-OnBootSec=20
-OnUnitActiveSec=2
-
-[Install]
-WantedBy=timers.target

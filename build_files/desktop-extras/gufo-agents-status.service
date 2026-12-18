@@ -1,6 +1,0 @@
-[Unit]
-Description=Sync gufo model state into the Omarchy agents panel status file
-
-[Service]
-Type=oneshot
-ExecStart=/usr/bin/gufo-agents-status
