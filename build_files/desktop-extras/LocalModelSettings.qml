@@ -220,225 +220,245 @@ Item {
     loadProc.running = true
   }
 
-  // ---- the modal: scrim + card ----
+  // ---- the modal: scrim + card (ConfirmDialog pattern) ----
   visible: opened
   opacity: opened ? 1 : 0
 
   Rectangle {
+    id: scrim
     anchors.fill: parent
-    color: Qt.rgba(0, 0, 0, 0.45)
+    // Near-opaque wash of the panel background so the panel behind is fully
+    // hidden, not merely dimmed (matches ConfirmDialog's scrim treatment).
+    color: Util.alpha(Commons.Color.background, 0.7)
+
     MouseArea { anchors.fill: parent; onClicked: root.closed() }
-  }
 
-  BorderSurface {
-    id: card
-    anchors.centerIn: parent
-    width: Math.min(parent.width - Style.space(28), Style.space(680))
-    height: Math.min(parent.height - Style.space(28), implicitHeight)
-    color: root.surface
-    borderSpec: Border.localOrSurfaceSpec("popups", "border", Commons.Color.popups.border, Commons.Color.popups.border, Style.normalBorderWidth)
-    radius: Style.cornerRadius
-    padding: Style.spacing.popupPadding
+    BorderSurface {
+      id: card
+      anchors.centerIn: parent
+      width: Math.min(parent.width - Style.space(32), Style.space(680))
+      height: Math.min(parent.height - Style.space(32), implicitHeight)
+      color: root.surface
+      borderSpec: Border.localOrSurfaceSpec("popups", "border", Commons.Color.popups.border, Commons.Color.popups.border, Style.normalBorderWidth)
+      radius: Style.cornerRadius
+      padding: Style.spacing.popupPadding
+      clip: true
 
-    Column {
-      id: cardColumn
-      width: parent.width
-      spacing: Style.space(12)
-
-      Row {
-        width: parent.width
-        spacing: Style.space(8)
-        Column {
-          width: parent.width - Style.space(44)
-          spacing: Style.space(2)
-          Text { text: "Run settings"; color: root.foreground; font.family: root.fontFamily; font.pixelSize: Style.font.title; font.bold: true; textFormat: Text.PlainText }
-          Text { text: root.modelName; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; width: parent.width; elide: Text.ElideRight; textFormat: Text.PlainText }
-        }
-        Button { text: "󰅖"; tooltipText: "Close"; foreground: root.dim; onClicked: root.closed() }
-      }
-
-      PanelSeparator { width: parent.width; foreground: root.dim }
+      // Clicks on the card are swallowed so they don't reach the scrim.
+      MouseArea { anchors.fill: parent; onClicked: function(mouse) { mouse.accepted = true } }
 
       Column {
+        id: cardColumn
         width: parent.width
-        spacing: Style.space(6)
-        PanelSectionHeader { text: "Presets"; width: parent.width }
+        spacing: Style.space(12)
+
         Row {
+          width: parent.width
           spacing: Style.space(8)
-          Button { text: "Balanced";     bordered: true; foreground: root.foreground; onClicked: root.applyPreset(root.presets[0]) }
-          Button { text: "Long context"; bordered: true; foreground: root.foreground; onClicked: root.applyPreset(root.presets[1]) }
-          Button { text: "Speed first";  bordered: true; foreground: root.foreground; onClicked: root.applyPreset(root.presets[2]) }
-          Button { text: "Thinking";     bordered: true; foreground: root.foreground; onClicked: root.applyPreset(root.presets[3]) }
+          Column {
+            width: parent.width - Style.space(44)
+            spacing: Style.space(2)
+            Text { text: "Run settings"; color: root.foreground; font.family: root.fontFamily; font.pixelSize: Style.font.title; font.bold: true; textFormat: Text.PlainText }
+            Text { text: root.modelName; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; width: parent.width; elide: Text.ElideRight; textFormat: Text.PlainText }
+          }
+          Button { text: "󰅖"; tooltipText: "Close"; foreground: root.dim; onClicked: root.closed() }
         }
-      }
 
-      Flickable {
-        id: bodyFlick
-        width: parent.width
-        height: Math.min(contentColumn.implicitHeight, Style.space(430))
-        contentHeight: contentColumn.implicitHeight
-        clip: true
-        boundsBehavior: Flickable.StopAtBounds
-        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+        PanelSeparator { width: parent.width; foreground: root.dim }
 
         Column {
-          id: contentColumn
           width: parent.width
-          spacing: Style.space(14)
-
-          Column {
+          spacing: Style.space(6)
+          PanelSectionHeader { text: "Presets"; width: parent.width }
+          Flow {
             width: parent.width
             spacing: Style.space(8)
-            PanelSectionHeader { text: "Context & length"; width: parent.width }
-            Row {
-              spacing: Style.space(16)
-              NumberField {
-                label: "Context (tokens)"; from: 0; to: 2097152; stepSize: 1024
-                value: root.dCtx; foreground: root.foreground; accent: root.accent; fontFamily: root.fontFamily
-                onModified: function(v) { root.dCtx = v }
-              }
-              NumberField {
-                label: "Max new tokens"; from: -1; to: 1048576; stepSize: 256
-                value: root.dMaxTokens; foreground: root.foreground; accent: root.accent; fontFamily: root.fontFamily
-                onModified: function(v) { root.dMaxTokens = v }
-              }
-            }
-            Text { width: parent.width; text: "0 context uses the model's native length · -1 max tokens generates until the context fills"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; wrapMode: Text.WordWrap; textFormat: Text.PlainText }
+            Button { text: "Balanced";     bordered: true; foreground: root.foreground; onClicked: root.applyPreset(root.presets[0]) }
+            Button { text: "Long context"; bordered: true; foreground: root.foreground; onClicked: root.applyPreset(root.presets[1]) }
+            Button { text: "Speed first";  bordered: true; foreground: root.foreground; onClicked: root.applyPreset(root.presets[2]) }
+            Button { text: "Thinking";     bordered: true; foreground: root.foreground; onClicked: root.applyPreset(root.presets[3]) }
           }
+        }
+
+        Flickable {
+          id: bodyFlick
+          width: parent.width
+          height: Math.min(contentColumn.implicitHeight, Style.space(430))
+          contentHeight: contentColumn.implicitHeight
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
+          ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
           Column {
+            id: contentColumn
             width: parent.width
-            spacing: Style.space(8)
-            PanelSectionHeader { text: "Thinking"; width: parent.width }
-            Row {
-              spacing: Style.space(16)
-              Dropdown {
-                label: "Reasoning"; options: ["auto", "on", "off"]
-                value: root.dThink; foreground: root.foreground; fontFamily: root.fontFamily
-                onChanged: function(v) { root.dThink = v }
-              }
-              Dropdown {
-                label: "Effort"; options: ["auto", "minimal", "low", "medium", "high", "xhigh", "max"]
-                value: root.dEffort; foreground: root.foreground; fontFamily: root.fontFamily
-                onChanged: function(v) { root.dEffort = v }
-              }
-              NumberField {
-                label: "Budget"; from: -1; to: 1048576; stepSize: 512
-                value: root.dBudget; foreground: root.foreground; accent: root.accent; fontFamily: root.fontFamily
-                onModified: function(v) { root.dBudget = v }
-              }
-            }
-            Text { width: parent.width; text: "Budget: -1 unlimited · 0 off · tokens spent reasoning before an answer is forced"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; wrapMode: Text.WordWrap; textFormat: Text.PlainText }
-            Text { visible: root.dThink === "off"; width: parent.width; text: "Reasoning effort is ignored while reasoning is off"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; wrapMode: Text.WordWrap; textFormat: Text.PlainText }
-          }
+            spacing: Style.space(14)
 
-          Column {
-            width: parent.width
-            spacing: Style.space(8)
-            PanelSectionHeader { text: "Memory & speed"; width: parent.width }
-            Toggle {
-              width: parent.width
-              label: "YaRN long context"
-              description: "Stretch the context window beyond the model's native length"
-              foreground: root.foreground; accent: root.accent; fontFamily: root.fontFamily
-              checked: root.dYarn
-              onClicked: root.dYarn = !root.dYarn
-            }
-            Row {
-              spacing: Style.space(16)
-              Dropdown {
-                label: "RAM cache"; options: root.cacheRamOptions
-                value: root.cacheRamLabel(root.dCacheRam)
-                foreground: root.foreground; fontFamily: root.fontFamily
-                onChanged: function(v) { root.dCacheRam = root.cacheRamFromLabel(v) }
-              }
-              NumberField {
-                label: "GPU sessions"; from: 0; to: 64; stepSize: 1
-                value: root.dSessions; foreground: root.foreground; accent: root.accent; fontFamily: root.fontFamily
-                onModified: function(v) { root.dSessions = v }
-              }
-            }
-            Text { width: parent.width; text: "0 sessions is automatic · RAM cache keeps the model hot in memory"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; wrapMode: Text.WordWrap; textFormat: Text.PlainText }
-          }
-
-          Column {
-            width: parent.width
-            spacing: Style.space(8)
-            PanelSectionHeader { text: "Advanced"; width: parent.width }
-            Button {
-              text: root.advancedOpen ? "Hide advanced" : "Show advanced"
-              bordered: true; foreground: root.dim
-              onClicked: root.advancedOpen = !root.advancedOpen
-            }
             Column {
-              visible: root.advancedOpen
               width: parent.width
-              spacing: Style.space(10)
+              spacing: Style.space(8)
+              PanelSectionHeader { text: "Context & length"; width: parent.width }
+              Column {
+                width: parent.width
+                spacing: Style.space(10)
+                NumberField {
+                  label: "Context (tokens)"; from: 0; to: 2097152; stepSize: 1024
+                  fieldWidth: parent.width
+                  value: root.dCtx; foreground: root.foreground; accent: root.accent; fontFamily: root.fontFamily
+                  onModified: function(v) { root.dCtx = v }
+                }
+                NumberField {
+                  label: "Max new tokens"; from: -1; to: 1048576; stepSize: 256
+                  fieldWidth: parent.width
+                  value: root.dMaxTokens; foreground: root.foreground; accent: root.accent; fontFamily: root.fontFamily
+                  onModified: function(v) { root.dMaxTokens = v }
+                }
+              }
+              Text { width: parent.width; text: "0 context uses the model's native length · -1 max tokens generates until the context fills"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; wrapMode: Text.WordWrap; textFormat: Text.PlainText }
+            }
 
-              NumberField {
-                label: "Seed"; from: -1; to: 2147483647; stepSize: 1
-                value: root.dSeed; foreground: root.foreground; accent: root.accent; fontFamily: root.fontFamily
-                onModified: function(v) { root.dSeed = v }
+            Column {
+              width: parent.width
+              spacing: Style.space(8)
+              PanelSectionHeader { text: "Thinking"; width: parent.width }
+              Column {
+                width: parent.width
+                spacing: Style.space(10)
+                Dropdown {
+                  width: parent.width
+                  label: "Reasoning"; options: ["auto", "on", "off"]
+                  value: root.dThink; foreground: root.foreground; fontFamily: root.fontFamily
+                  onChanged: function(v) { root.dThink = v }
+                }
+                Dropdown {
+                  width: parent.width
+                  label: "Effort"; options: ["auto", "minimal", "low", "medium", "high", "xhigh", "max"]
+                  value: root.dEffort; foreground: root.foreground; fontFamily: root.fontFamily
+                  onChanged: function(v) { root.dEffort = v }
+                }
+                NumberField {
+                  label: "Budget"; from: -1; to: 1048576; stepSize: 512
+                  fieldWidth: parent.width
+                  value: root.dBudget; foreground: root.foreground; accent: root.accent; fontFamily: root.fontFamily
+                  onModified: function(v) { root.dBudget = v }
+                }
+              }
+              Text { width: parent.width; text: "Budget: -1 unlimited · 0 off · tokens spent reasoning before an answer is forced"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; wrapMode: Text.WordWrap; textFormat: Text.PlainText }
+              Text { visible: root.dThink === "off"; width: parent.width; text: "Reasoning effort is ignored while reasoning is off"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; wrapMode: Text.WordWrap; textFormat: Text.PlainText }
+            }
+
+            Column {
+              width: parent.width
+              spacing: Style.space(8)
+              PanelSectionHeader { text: "Memory & speed"; width: parent.width }
+              Toggle {
+                width: parent.width
+                label: "YaRN long context"
+                description: "Stretch the context window beyond the model's native length"
+                foreground: root.foreground; accent: root.accent; fontFamily: root.fontFamily
+                checked: root.dYarn
+                onClicked: root.dYarn = !root.dYarn
               }
               Column {
                 width: parent.width
-                spacing: Style.space(4)
-                Text { text: "Min-p"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; textFormat: Text.PlainText }
-                TextField { width: parent.width; text: root.dMinP; foreground: root.foreground; accent: root.accent; onTextEdited: root.dMinP = text }
-                Text { text: "0 to 1 · default 0.05"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; textFormat: Text.PlainText }
+                spacing: Style.space(10)
+                Dropdown {
+                  width: parent.width
+                  label: "RAM cache"; options: root.cacheRamOptions
+                  value: root.cacheRamLabel(root.dCacheRam)
+                  foreground: root.foreground; fontFamily: root.fontFamily
+                  onChanged: function(v) { root.dCacheRam = root.cacheRamFromLabel(v) }
+                }
+                NumberField {
+                  label: "GPU sessions"; from: 0; to: 64; stepSize: 1
+                  fieldWidth: parent.width
+                  value: root.dSessions; foreground: root.foreground; accent: root.accent; fontFamily: root.fontFamily
+                  onModified: function(v) { root.dSessions = v }
+                }
+              }
+              Text { width: parent.width; text: "0 sessions is automatic · RAM cache keeps the model hot in memory"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; wrapMode: Text.WordWrap; textFormat: Text.PlainText }
+            }
+
+            Column {
+              width: parent.width
+              spacing: Style.space(8)
+              PanelSectionHeader { text: "Advanced"; width: parent.width }
+              Button {
+                text: root.advancedOpen ? "Hide advanced" : "Show advanced"
+                bordered: true; foreground: root.dim
+                onClicked: root.advancedOpen = !root.advancedOpen
               }
               Column {
+                visible: root.advancedOpen
                 width: parent.width
-                spacing: Style.space(4)
-                Text { text: "Repeat penalty"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; textFormat: Text.PlainText }
-                TextField { width: parent.width; text: root.dRepeatPenalty; foreground: root.foreground; accent: root.accent; onTextEdited: root.dRepeatPenalty = text }
-                Text { text: "1 or higher · default 1.10"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; textFormat: Text.PlainText }
+                spacing: Style.space(10)
+
+                NumberField {
+                  label: "Seed"; from: -1; to: 2147483647; stepSize: 1
+                  fieldWidth: parent.width
+                  value: root.dSeed; foreground: root.foreground; accent: root.accent; fontFamily: root.fontFamily
+                  onModified: function(v) { root.dSeed = v }
+                }
+                Column {
+                  width: parent.width
+                  spacing: Style.space(4)
+                  Text { text: "Min-p"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; textFormat: Text.PlainText }
+                  TextField { width: parent.width; text: root.dMinP; foreground: root.foreground; accent: root.accent; onTextEdited: root.dMinP = text }
+                  Text { text: "0 to 1 · default 0.05"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; textFormat: Text.PlainText }
+                }
+                Column {
+                  width: parent.width
+                  spacing: Style.space(4)
+                  Text { text: "Repeat penalty"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; textFormat: Text.PlainText }
+                  TextField { width: parent.width; text: root.dRepeatPenalty; foreground: root.foreground; accent: root.accent; onTextEdited: root.dRepeatPenalty = text }
+                  Text { text: "1 or higher · default 1.10"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; textFormat: Text.PlainText }
+                }
+                Column {
+                  width: parent.width
+                  spacing: Style.space(4)
+                  Text { text: "Extra server flags"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; textFormat: Text.PlainText }
+                  TextField { width: parent.width; text: root.dExtra; placeholderText: "--no-mmap --grc 0"; foreground: root.foreground; accent: root.accent; onTextEdited: root.dExtra = text }
+                }
+                Text { width: parent.width; text: "Seed -1 is random · extra flags are passed to the server verbatim"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; wrapMode: Text.WordWrap; textFormat: Text.PlainText }
               }
-              Column {
-                width: parent.width
-                spacing: Style.space(4)
-                Text { text: "Extra server flags"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; textFormat: Text.PlainText }
-                TextField { width: parent.width; text: root.dExtra; placeholderText: "--no-mmap --grc 0"; foreground: root.foreground; accent: root.accent; onTextEdited: root.dExtra = text }
-              }
-              Text { width: parent.width; text: "Seed -1 is random · extra flags are passed to the server verbatim"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; wrapMode: Text.WordWrap; textFormat: Text.PlainText }
             }
           }
         }
-      }
 
-      PanelSeparator { width: parent.width; foreground: root.dim }
+        PanelSeparator { width: parent.width; foreground: root.dim }
 
-      Column {
-        width: parent.width
-        spacing: Style.space(6)
-        PanelSectionHeader { text: "This will change"; width: parent.width }
-        Text {
+        Column {
           width: parent.width
-          text: root.loaded ? root.summary : "Loading current settings…"
-          textFormat: Text.PlainText
-          color: root.foreground
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.caption
-          wrapMode: Text.WordWrap
+          spacing: Style.space(6)
+          PanelSectionHeader { text: "This will change"; width: parent.width }
+          Text {
+            width: parent.width
+            text: root.loaded ? root.summary : "Loading current settings…"
+            textFormat: Text.PlainText
+            color: root.foreground
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+          }
+          Text {
+            visible: root.statusText !== ""
+            width: parent.width
+            text: root.statusText
+            textFormat: Text.PlainText
+            color: root.statusKind === "err" ? Commons.Color.urgent : (root.statusKind === "ok" ? Commons.Color.accent : root.dim)
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+          }
         }
-        Text {
-          visible: root.statusText !== ""
-          width: parent.width
-          text: root.statusText
-          textFormat: Text.PlainText
-          color: root.statusKind === "err" ? Commons.Color.urgent : (root.statusKind === "ok" ? Commons.Color.accent : root.dim)
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.caption
-          wrapMode: Text.WordWrap
-        }
-      }
 
-      Row {
-        width: parent.width
-        spacing: Style.space(8)
-        Item { width: parent.width; height: 1 }   // spacer pushes the buttons right
-        Button { text: "Reset"; bordered: true; foreground: root.dim; enabled: !root.busy; onClicked: root.doReset() }
-        Button { text: "Save"; selected: true; foreground: root.foreground; enabled: !root.busy && root.loaded; onClicked: root.doSave() }
+        Row {
+          width: parent.width
+          spacing: Style.space(8)
+          Item { width: parent.width; height: 1 }   // spacer pushes the buttons right
+          Button { text: "Reset"; bordered: true; foreground: root.dim; enabled: !root.busy; onClicked: root.doReset() }
+          Button { text: "Save"; selected: true; foreground: root.foreground; enabled: !root.busy && root.loaded; onClicked: root.doSave() }
+        }
       }
     }
   }
