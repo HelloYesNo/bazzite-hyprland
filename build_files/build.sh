@@ -10,19 +10,20 @@ set -ouex pipefail
 # https://mirrors.rpmfusion.org/mirrorlist?path=free/fedora/updates/39/x86_64/repoview/index.html&protocol=https&redirect=1
 
 ### Never ship lemonade-server
-## The bazzite-deck-gnome base does not bundle it (deployments got it by
-## layering it with `rpm-ostree install lemonade-server`), but the guard makes
-## the image self-defending: gufo is this image's local-LLM server, so if any
-## base revision ever starts shipping lemonade-server, it is removed here.
+## The base does not bundle it, but the guard makes the image self-defending:
+## this image's local-LLM server is the omarchy-local-ai engine (vendored by
+## omarchy-bazzite.sh), not lemonade, so if any base revision ever starts
+## shipping lemonade-server, it is removed here.
 if rpm -q lemonade-server >/dev/null 2>&1; then
     dnf5 remove -y lemonade-server
 fi
 
 ### Nothing else to install here: the Hyprland desktop pieces come from the
-### COPRs in hyprland-install.sh, the toolchains from dev-tools.sh and gufo from
-### gufo-install.sh. This image is deliberately minimal -- only the Omarchy
-### Hyprland keybindings, the Rust/C++/ROCm toolchains, gufo and Zen are added
-### on top of the Bazzite base.
+### COPRs in hyprland-install.sh, the toolchains from dev-tools.sh, and the
+### local-AI engine is vendored by omarchy-bazzite.sh. This image is
+### deliberately minimal -- only the Omarchy Hyprland keybindings, the
+### Vulkan/Rust cross-build toolchains, Zen and the engine are added on top of
+### the Bazzite base.
 
 ### Zen Browser
 ## Zen (Firefox-based) is the browser Omarchy's config expects by default --
@@ -60,11 +61,11 @@ EOF
 # Omarchy's own tree is installed by build_files/omarchy-install.sh.
 # Nothing to install from COPR here; keep the image's COPR list untouched.
 
-# Material Icons are used by Omarchy's Quickshell shell, which this image does
-# not vendor (config-only install). Its icons come from `nerd-fonts` instead, so
-# the previous `git clone` of the whole material-design-icons repo (about 1.5 GB
-# of SVG sources, on a tmpfs /tmp) is gone. If the shell is added later, install
-# the static Material Symbols font rather than cloning the source repo.
+# Material Icons are used by Omarchy's Quickshell shell. Its icons come from
+# `nerd-fonts` instead, so the previous `git clone` of the whole
+# material-design-icons repo (about 1.5 GB of SVG sources, on a tmpfs /tmp) is
+# gone. If the shell ever needs the static Material Symbols font, install the
+# font package rather than cloning the source repo.
 
 # Verify session registration for Hyprland
 echo "Verifying Hyprland session registration..."

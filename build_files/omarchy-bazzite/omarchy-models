@@ -26,6 +26,10 @@
 # first set up. An NVIDIA GPU reaches the containers through the CDI spec the
 # toolkit writes on install and again at every boot.
 #
+# NOTE (NVIDIA branch): gufo-store is NOT part of this image -- the AMD gufo
+# engine was removed. With no ~/.config/gufo-store/registry.json present, the
+# bridge's gufo path stays dormant and every command routes to the
+# omarchy-local-ai engine below. The gufo bridge is kept as a dormant fallback.
 # Bazzite: this image serves its local models through gufo's own systemd
 # units (gufo-store), which the engine knows nothing about — its containers
 # are named omarchy-agent-local-model-*, the gufo units are not, and the

@@ -6,9 +6,10 @@ uid = 1000
 # autologin only needs uid 1000 (id -nu 1000), so this is fine.
 groups = ["wheel"]
 home = "/home/helloyesgo"
-# Deliberately no password: the account keeps a blank hash, and pam_unix(nullok)
-# accepts it, so bazzite-autologin's SDDM autologin works on first boot.
-# The VM lands straight in the desktop session instead of the greeter/lock screen.
+# Deliberately no password: the account keeps a blank hash. GDM autologin
+# (omarchy-gdm-session.service, resolved by uid 1000 at first boot -- see
+# desktop-mode.sh) lands the VM straight in the Hyprland session instead of the
+# greeter/lock screen.
 
 [[customizations.filesystem]]
 mountpoint = "/"
