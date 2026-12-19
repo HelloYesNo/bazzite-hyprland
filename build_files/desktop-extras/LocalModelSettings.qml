@@ -237,9 +237,9 @@ Item {
       id: card
       anchors.centerIn: parent
       width: Math.min(parent.width - Style.space(32), Style.space(680))
-      // BorderSurface is a plain Rectangle, so its implicitHeight is 0 — sizing the
-      // card by it collapsed the card to nothing (only the scrim showed). Size it
-      // from the content instead, the way ConfirmDialog does.
+      // BorderSurface is a plain Rectangle, so its implicitHeight is 0 — sizing
+      // the card by it collapsed the card to nothing (only the scrim showed).
+      // Size it from the content instead, the way ConfirmDialog does.
       height: Math.min(parent.height - Style.space(32),
         card.contentTopInset + card.contentBottomInset + cardColumn.implicitHeight)
       color: root.surface
@@ -247,6 +247,7 @@ Item {
       radius: Style.cornerRadius
       padding: Style.spacing.popupPadding
       clip: true
+      onHeightChanged: cardColumn.updateBodyHeight()
 
       // Clicks on the card are swallowed so they don't reach the scrim.
       MouseArea { anchors.fill: parent; onClicked: function(mouse) { mouse.accepted = true } }
@@ -261,6 +262,7 @@ Item {
         spacing: Style.space(12)
 
         Row {
+          id: headerRow
           width: parent.width
           spacing: Style.space(8)
           Column {
@@ -272,9 +274,10 @@ Item {
           Button { text: "󰅖"; tooltipText: "Close"; foreground: root.dim; onClicked: root.closed() }
         }
 
-        PanelSeparator { width: parent.width; foreground: root.dim }
+        PanelSeparator { id: sepTop; width: parent.width; foreground: root.dim }
 
         Column {
+          id: presetsCol
           width: parent.width
           spacing: Style.space(6)
           PanelSectionHeader { text: "Presets"; width: parent.width }
@@ -286,6 +289,21 @@ Item {
             Button { text: "Speed first";  bordered: true; foreground: root.foreground; onClicked: root.applyPreset(root.presets[2]) }
             Button { text: "Thinking";     bordered: true; foreground: root.foreground; onClicked: root.applyPreset(root.presets[3]) }
           }
+        }
+
+        // Height everything except the body: when the panel is too short for the
+        // full card, the body Flickable shrinks so the card never overflows its
+        // cap and the separator/summary/Save row stay pinned on screen. Without
+        // this the clipped tail (Advanced, "This will change", Save/Reset) was
+        // unreachable — the body scrollbar only scrolls inside the Flickable.
+        readonly property real fixedRows: headerRow.implicitHeight + sepTop.implicitHeight
+          + presetsCol.implicitHeight + sepBottom.implicitHeight + changeCol.implicitHeight
+          + buttonsRow.implicitHeight + cardColumn.spacing * 6
+
+        function updateBodyHeight() {
+          var avail = card.height - card.contentTopInset - card.contentBottomInset - fixedRows
+          bodyFlick.height = Math.max(Style.space(96),
+            Math.min(contentColumn.implicitHeight, Style.space(430), avail))
         }
 
         Flickable {
@@ -301,6 +319,9 @@ Item {
             id: contentColumn
             width: parent.width
             spacing: Style.space(14)
+            // Section heights change when Advanced opens/closes or fields
+            // resize; keep the body clamped to whatever the card can afford.
+            onImplicitHeightChanged: cardColumn.updateBodyHeight()
 
             Column {
               width: parent.width
@@ -433,9 +454,10 @@ Item {
           }
         }
 
-        PanelSeparator { width: parent.width; foreground: root.dim }
+        PanelSeparator { id: sepBottom; width: parent.width; foreground: root.dim }
 
         Column {
+          id: changeCol
           width: parent.width
           spacing: Style.space(6)
           PanelSectionHeader { text: "This will change"; width: parent.width }
@@ -461,6 +483,7 @@ Item {
         }
 
         Row {
+          id: buttonsRow
           width: parent.width
           spacing: Style.space(8)
           Item { width: parent.width; height: 1 }   // spacer pushes the buttons right
