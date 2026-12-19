@@ -27,7 +27,7 @@ Build order:
 10. `omarchy-bazzite.sh` — port Omarchy to Bazzite: install `omarchy-bazzite/omarchy-*` overrides (pacman→dnf bridges, the `omarchy-models` gufo bridge), rewrite the JSONC menu, bundle nodejs/mise.
 11. `desktop-extras.sh` — bar widgets (`local-ai.qml`, `resources.qml`), gufo tools, agents-panel run-settings editor patch.
 12. `60-custom.just` → `/usr/share/ublue-os/just/` (ujust recipes).
-13. `back-to-gaming-mode.sh`, `omarchy-terminal.sh`, `dev-tools.sh`, `gufo-install.sh` — final tooling + dnf cleanup + `bootc container lint`.
+13. `back-to-gaming-mode.sh`, `omarchy-terminal.sh`, `dev-tools.sh`, `gufo-install.sh` — nix-built gufo (release + extension SDK; the flake's store is the runtime closure and the sanctioned extension toolchain) + final tooling + dnf cleanup + `bootc container lint`.
 
 Runtime flow: SDDM autologs the first human user into `hyprland.desktop`; the Omarchy Quickshell shell reads the `/etc/skel`-seeded config; the agents panel calls `gufo-store` (registry/config in `~/.config/gufo-store/`), which drives the gufo systemd units.
 

@@ -2,75 +2,49 @@
 # gufo: the open-source AI engine for AMD Strix Halo (local LLMs, embeddings,
 # speech, image) from https://github.com/gufo-org/gufo.git
 ###
-# Upstream ships Linux as a Debian package (and a container image); there is no
-# Fedora RPM. The .deb payload is a plain file tree -- /usr/bin/gufo, the
-# /usr/lib/gufo runtime (including the bundled XRT/NPU libraries) and
-# /usr/share/gufo -- so this script extracts it into the image instead of
-# repackaging it. Everything the gufo binary links against is in the Fedora 45
-# repos and was verified to provide the exact sonames the binary needs
-# (libamdhip64.so.7, librocblas.so.5, libhipblas.so.3, libhipblaslt.so.1,
-# libicuuc/libicui18n.so.76, libopus.so.0, libwebp.so.7), all of which land in
-# /usr/lib64 on the default loader path -- nothing has to be vendored.
+# Upstream ships Linux as a Debian package, but the deb is a dead end for
+# extensions: its SDK profile bakes a Debian-layout toolchain (gcc 14.2.0 at
+# /usr/bin/c++, ROCm 10.1 at /opt/rocm/core-10.1) that neither a Fedora host
+# nor this image's Fedora build container can reproduce. Extension modules
+# only load into a gufo whose identity (SDK surface + exact toolchain strings)
+# matches theirs, so against the deb `gufo extension install` fails outside
+# gufo's own build environment -- on the host and inside this build alike.
+#
+# This image therefore ships the flake-built release package with its SDK
+# (<flake>#release-sdk at the pinned tag): gufo and every extension build then
+# share one toolchain under /nix/store, and on the host a wheel user runs
+#   nix develop github:gufo-org/gufo/v<GUFO_VERSION> -c gufo extension install <name>
+# to build modules that load into /usr/bin/gufo. The nix store stays in the
+# image (it is the runtime closure); nix runs through its daemon so unprivileged
+# wheel users can evaluate and build without sudo.
 set -ouex pipefail
 
 GUFO_VERSION=${GUFO_VERSION:-0.43.0}
-DEB="gufo_${GUFO_VERSION}-1_amd64.deb"
-BASE="https://github.com/gufo-org/gufo/releases/download/v${GUFO_VERSION}"
+FLAKE="github:gufo-org/gufo/v${GUFO_VERSION}"
+NIX_BIN=/nix/var/nix/profiles/default/bin/nix
 
-### Runtime libraries
-## The .deb's Debian control names AMD's ROCm 10.1 repo packages; the Fedora
-## equivalents here are rocm-hip / rocblas / hipblas / hipblaslt. libicu76 is
-## the compat package because Fedora 45's default ICU is newer than the 76
-## soname gufo links.
-## dnf5 fails on an explicitly requested package that is already installed
-## (dev-tools.sh installs rocm-hip), so only missing ones are asked for.
-missing=()
-for pkg in binutils rocm-hip rocblas hipblas hipblaslt \
-           libicu76 opus libwebp; do
-    rpm -q "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
-done
-if ((${#missing[@]})); then
-    dnf5 install -y --setopt=install_weak_deps=False "${missing[@]}"
+### Nix (the build container runs as root, so /nix is writable here)
+## Daemon mode, not --no-daemon: the installer creates the nixbld build users
+## and the nix-daemon unit; host users reach it through the wheel grant below.
+## Single-user mode would lock every non-root user out of the shipped store.
+## In the build container there is no systemd, so the daemon does not run here;
+## root operates the store directly and the unit is enabled for the deployed image.
+if [[ ! -x $NIX_BIN ]]; then
+    cd /tmp
+    curl -fsSLO https://nixos.org/nix/install
+    sh install || [[ -x $NIX_BIN ]]
 fi
+mkdir -p /etc/nix
+grep -q '^allowed-users' /etc/nix/nix.conf 2>/dev/null ||
+    echo 'allowed-users = root @wheel' >> /etc/nix/nix.conf
+systemctl enable nix-daemon.service
 
-## ffmpeg is only used by gufo's audio/video output paths, and it lives in
-## RPM Fusion (enabled in Bazzite's base, absent on some builds) -- install it
-## when the repos offer it, never fail the build over it.
-if dnf5 -q repoquery ffmpeg 2>/dev/null | grep -q .; then
-    dnf5 install -y --setopt=install_weak_deps=False ffmpeg
-else
-    echo "note: ffmpeg not available in enabled repos -- gufo runs fine for"
-    echo "      text/embeddings; add RPM Fusion and install ffmpeg for"
-    echo "      audio/video output."
-fi
-
-### Fetch and verify
-WORK=/tmp/gufo-build
-rm -rf "$WORK"
-mkdir -p "$WORK/root"
-cd "$WORK"
-curl -fsSLO "$BASE/$DEB"
-curl -fsSLO "$BASE/$DEB.sha256"
-sha256sum -c "$DEB.sha256"
-
-### Unpack
-## `ar` (binutils) splits the .deb; the payload also carries
-## /etc/ld.so.conf.d entries written for Debian's ROCm layout
-## (/opt/rocm/core-10.1/lib). Fedora's ROCm libraries live in /usr/lib64, so
-## those entries are not taken from the package -- only the bundled XRT
-## directory needs a conf line, written below.
-ar x "$DEB" debian-binary control.tar.xz data.tar.xz
-tar xJf data.tar.xz -C "$WORK/root"
-
-install -Dm0755 "$WORK/root/usr/bin/gufo" /usr/bin/gufo
-cp -a "$WORK/root/usr/lib/gufo" /usr/lib/gufo
-cp -a "$WORK/root/usr/share/gufo" /usr/share/gufo
-rm -rf "$WORK"
-
-### Loader path for the bundled XRT runtime (NPU execution)
-cat > /etc/ld.so.conf.d/gufo.conf <<'EOF'
-/usr/lib/gufo/xrt/lib
-EOF
+### Release package with the extension SDK
+out=$($NIX_BIN build --print-out-paths "$FLAKE#release-sdk")
+ln -sfn "$out/bin/gufo" /usr/bin/gufo
+## nix on the default loader path so host users can run the sanctioned
+## extension flow without sourcing profiles.
+ln -sfn "$NIX_BIN" /usr/bin/nix
 
 ### Unlimited locked memory, per gufo's install docs: with memlock capped,
 ### GPU work can stall for seconds while the kernel compacts memory.
@@ -79,24 +53,24 @@ cat > /etc/security/limits.d/gufo.conf <<'EOF'
 * hard memlock unlimited
 EOF
 
-ldconfig
-
-### Fail the build if anything did not resolve
+### Fail the build if anything did not resolve (the store rpath covers the
+### runtime closure; nothing is vendored onto the loader path)
 bad=$(ldd /usr/bin/gufo | grep 'not found' || true)
-xrt_bad=$(ldd /usr/lib/gufo/libgufo_npu_xrt.so | grep 'not found' || true)
-if [[ -n $bad || -n $xrt_bad ]]; then
-    echo '!! gufo has unresolved libraries:' >&2
-    [[ -n $bad ]] && echo "  gufo: $bad" >&2
-    [[ -n $xrt_bad ]] && echo "  xrt plugin: $xrt_bad" >&2
+if [[ -n $bad ]]; then
+    echo "gufo runtime unresolved:" >&2
+    echo "$bad" >&2
     exit 1
 fi
 
 /usr/bin/gufo --version || true
 
-echo "gufo ${GUFO_VERSION} installed. Check the host with: gufo diagnose"
+echo "gufo ${GUFO_VERSION} installed from ${FLAKE}#release-sdk."
+echo "Check the host with: gufo diagnose"
 echo "Serve a model with: gufo serve --host 0.0.0.0 --port 8080 llm --model <path-or-id>"
 echo "(Users need access to /dev/kfd, /dev/dri and /dev/accel/accel0 --"
 echo " sudo usermod -aG video,render \$USER if gufo diagnose asks for it.)"
+echo "Source extensions build in gufo's own environment:"
+echo "  nix develop ${FLAKE} -c gufo extension install <name>"
 
 ### On-demand gufo server unit (shipped, deliberately NOT enabled)
 ## The Qwen4-35B-A3B server unit lands in /etc/skel so new accounts get it.

@@ -174,8 +174,9 @@ RUN --mount=type=bind,from=ctx,source=/dev-tools.sh,target=/tmp/dev-tools.sh \
     bash /tmp/dev-tools.sh
 
 ### gufo: local LLM engine for AMD Strix Halo (github.com/gufo-org/gufo)
-## Runs after dev-tools.sh so the ROCm packages it needs are already in place;
-## the script installs whatever is still missing from the Fedora repos.
+## Built from the pinned nix flake (release package + extension SDK); the nix
+## store in the image is its runtime closure and its extension toolchain, so
+## source extensions install on the host through nix develop without sudo.
 RUN --mount=type=bind,from=ctx,source=/gufo-install.sh,target=/tmp/gufo-install.sh \
     --mount=type=cache,dst=/var/cache \
     bash /tmp/gufo-install.sh
