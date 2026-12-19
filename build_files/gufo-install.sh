@@ -13,7 +13,7 @@
 # /usr/lib64 on the default loader path -- nothing has to be vendored.
 set -ouex pipefail
 
-GUFO_VERSION=${GUFO_VERSION:-0.41.0}
+GUFO_VERSION=${GUFO_VERSION:-0.43.0}
 DEB="gufo_${GUFO_VERSION}-1_amd64.deb"
 BASE="https://github.com/gufo-org/gufo/releases/download/v${GUFO_VERSION}"
 
