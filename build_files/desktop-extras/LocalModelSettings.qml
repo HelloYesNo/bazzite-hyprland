@@ -237,7 +237,11 @@ Item {
       id: card
       anchors.centerIn: parent
       width: Math.min(parent.width - Style.space(32), Style.space(680))
-      height: Math.min(parent.height - Style.space(32), implicitHeight)
+      // BorderSurface is a plain Rectangle, so its implicitHeight is 0 — sizing the
+      // card by it collapsed the card to nothing (only the scrim showed). Size it
+      // from the content instead, the way ConfirmDialog does.
+      height: Math.min(parent.height - Style.space(32),
+        card.contentTopInset + card.contentBottomInset + cardColumn.implicitHeight)
       color: root.surface
       borderSpec: Border.localOrSurfaceSpec("popups", "border", Commons.Color.popups.border, Commons.Color.popups.border, Style.normalBorderWidth)
       radius: Style.cornerRadius
@@ -249,7 +253,11 @@ Item {
 
       Column {
         id: cardColumn
-        width: parent.width
+        // Inset inside the border + padding so the content clears the card edge
+        // (ConfirmDialog insets its content the same way).
+        x: card.contentLeftInset
+        y: card.contentTopInset
+        width: card.width - card.contentLeftInset - card.contentRightInset
         spacing: Style.space(12)
 
         Row {
