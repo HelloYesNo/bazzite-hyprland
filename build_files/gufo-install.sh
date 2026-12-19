@@ -32,12 +32,23 @@ NIX_BIN=/nix/var/nix/profiles/default/bin/nix
 if [[ ! -x $NIX_BIN ]]; then
     cd /tmp
     curl -fsSLO https://nixos.org/nix/install
-    sh install || [[ -x $NIX_BIN ]]
+    ## Multi-user mode is the supported root install. Plain `sh install` falls
+    ## back to single-user, which refuses root and then dies on sudo/pam inside
+    ## the container. The daemon cannot start here (no systemd), but the store,
+    ## the nixbld build users, the profile and the unit symlinks all land, and
+    ## root builds without the daemon anyway. /nix pre-created so even the
+    ## single-user fallback finds it already in place instead of asking sudo.
+    mkdir -m 0755 /nix
+    sh install --daemon || sh install --no-daemon || [[ -x $NIX_BIN ]]
 fi
 mkdir -p /etc/nix
 grep -q '^allowed-users' /etc/nix/nix.conf 2>/dev/null ||
     echo 'allowed-users = root @wheel' >> /etc/nix/nix.conf
-systemctl enable nix-daemon.service
+## Only the multi-user install ships the unit; single-user fallback leaves no
+## unit behind, so enable it when it is there and stay quiet when it is not.
+if [[ -e /etc/systemd/system/nix-daemon.service ]]; then
+    systemctl enable nix-daemon.service
+fi
 
 ### Release package with the extension SDK
 out=$($NIX_BIN build --print-out-paths "$FLAKE#release-sdk")
