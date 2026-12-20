@@ -50,6 +50,8 @@ cat > /etc/nix/nix.conf <<'EOF'
 experimental-features = nix-command flakes
 build-users-group = nixbld
 allowed-users = root @wheel
+extra-substituters = https://gufo.cachix.org
+extra-trusted-public-keys = gufo.cachix.org-1:rfZe3n4lHINgyoACKzs5EthIZmBNvEyCCtufUpth0PE=
 EOF
 cat > /etc/systemd/system/nix-daemon.service <<'EOF'
 [Unit]
