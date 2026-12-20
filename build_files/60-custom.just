@@ -132,7 +132,11 @@ gufo-ext-prepare:
     #!/usr/bin/env bash
     set -euo pipefail
     name="${1:?usage: ujust gufo-ext-prepare <extension-name>}"
-    manifest="$(find "$HOME/.local/share/gufo/extensions/$name" -maxdepth 3 -name Cargo.toml -print -quit 2>/dev/null)"
+    # A failed install keeps its checkout under .staging/source; that is where
+    # the crates must be fetched from before retrying (cargo --frozen, offline).
+    manifest="$(find "$HOME/.local/share/gufo/extensions/$name" \
+      "$HOME/.local/share/gufo/extensions/.staging/source/src/$name" \
+      -maxdepth 3 -name Cargo.toml -print -quit 2>/dev/null)"
     if [[ -z $manifest ]]; then
       echo "gufo-ext-prepare: no source checkout for '$name' under ~/.local/share/gufo/extensions -- install the extension first (its build will fail until prepared)." >&2
       exit 1
