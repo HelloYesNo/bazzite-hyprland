@@ -47,6 +47,7 @@ if ! getent group nixbld >/dev/null; then
 fi
 mkdir -p /etc/nix
 cat > /etc/nix/nix.conf <<'EOF'
+experimental-features = nix-command flakes
 build-users-group = nixbld
 allowed-users = root @wheel
 EOF

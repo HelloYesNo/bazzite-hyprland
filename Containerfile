@@ -5,7 +5,10 @@
 ARG GUFO_VERSION=0.43.0
 FROM docker.io/nixos/nix@sha256:0d27df6117ca4a3d8cf24ff931746dcaa0f3a3f1da7daab07e5599df34b30a6a AS gufo-builder
 ARG GUFO_VERSION
-RUN nix build --print-out-paths "github:gufo-org/gufo/v${GUFO_VERSION}#release-sdk" > /gufo-path
+## The nixos/nix image ships with nix-command/flakes off; the flag re-enables
+## them for this build only.
+RUN nix build --extra-experimental-features "nix-command flakes" \
+    --print-out-paths "github:gufo-org/gufo/v${GUFO_VERSION}#release-sdk" > /gufo-path
 
 FROM scratch AS ctx
 COPY build_files /
