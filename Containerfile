@@ -1,9 +1,18 @@
 # Allow build scripts to be referenced without being copied into the final image
+### gufo builder: nix store closure for the release package + extension SDK.
+### The image ships this store instead of the deb, so gufo and every source
+### extension build share one toolchain (see gufo-install.sh).
+ARG GUFO_VERSION=0.43.0
+FROM docker.io/nixos/nix@sha256:0d27df6117ca4a3d8cf24ff931746dcaa0f3a3f1da7daab07e5599df34b30a6a AS gufo-builder
+ARG GUFO_VERSION
+RUN nix build --print-out-paths "github:gufo-org/gufo/v${GUFO_VERSION}#release-sdk" > /gufo-path
+
 FROM scratch AS ctx
 COPY build_files /
 
 # Base Image
 FROM ghcr.io/ublue-os/bazzite-deck-gnome:stable
+ARG GUFO_VERSION
 # Clean Hyprland image: Bazzite deck base + the Hyprland/Omarchy desktop stack,
 # Omarchy's Hyprland config (keybindings, themes, helpers), Rust/C++/ROCm
 # toolchains and gufo for local LLMs. Boots into Desktop Mode (Hyprland).
@@ -177,6 +186,8 @@ RUN --mount=type=bind,from=ctx,source=/dev-tools.sh,target=/tmp/dev-tools.sh \
 ## Built from the pinned nix flake (release package + extension SDK); the nix
 ## store in the image is its runtime closure and its extension toolchain, so
 ## source extensions install on the host through nix develop without sudo.
+COPY --from=gufo-builder /nix /nix
+COPY --from=gufo-builder /gufo-path /gufo-path
 RUN --mount=type=bind,from=ctx,source=/gufo-install.sh,target=/tmp/gufo-install.sh \
     --mount=type=cache,dst=/var/cache \
     bash /tmp/gufo-install.sh

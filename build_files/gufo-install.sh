@@ -7,55 +7,59 @@
 # /usr/bin/c++, ROCm 10.1 at /opt/rocm/core-10.1) that neither a Fedora host
 # nor this image's Fedora build container can reproduce. Extension modules
 # only load into a gufo whose identity (SDK surface + exact toolchain strings)
-# matches theirs, so against the deb `gufo extension install` fails outside
-# gufo's own build environment -- on the host and inside this build alike.
+# matches theirs, so against the deb `gufo extension install` fails everywhere
+# outside gufo's own build environment.
 #
-# This image therefore ships the flake-built release package with its SDK
-# (<flake>#release-sdk at the pinned tag): gufo and every extension build then
-# share one toolchain under /nix/store, and on the host a wheel user runs
+# The store therefore comes from the gufo-builder stage in the Containerfile:
+# a nixos/nix image builds <flake>#release-sdk at the pinned tag, and this
+# script wires the copied store into the image. gufo and every extension
+# build then share one toolchain under /nix/store, and on the host a wheel
+# user runs:
 #   nix develop github:gufo-org/gufo/v<GUFO_VERSION> -c gufo extension install <name>
-# to build modules that load into /usr/bin/gufo. The nix store stays in the
-# image (it is the runtime closure); nix runs through its daemon so unprivileged
-# wheel users can evaluate and build without sudo.
+# The builder ships the store but not the daemon wiring (no systemd there),
+# so the nixbld build users, the daemon config and the unit are set up here,
+# statically.
 set -ouex pipefail
 
 GUFO_VERSION=${GUFO_VERSION:-0.43.0}
-FLAKE="github:gufo-org/gufo/v${GUFO_VERSION}"
 NIX_BIN=/nix/var/nix/profiles/default/bin/nix
 
-### Nix (the build container runs as root, so /nix is writable here)
-## Daemon mode, not --no-daemon: the installer creates the nixbld build users
-## and the nix-daemon unit; host users reach it through the wheel grant below.
-## Single-user mode would lock every non-root user out of the shipped store.
-## In the build container there is no systemd, so the daemon does not run here;
-## root operates the store directly and the unit is enabled for the deployed image.
-if [[ ! -x $NIX_BIN ]]; then
-    cd /tmp
-    curl -fsSLO https://nixos.org/nix/install
-    ## Multi-user mode is the supported root install. Plain `sh install` falls
-    ## back to single-user, which refuses root and then dies on sudo/pam inside
-    ## the container. The daemon cannot start here (no systemd), but the store,
-    ## the nixbld build users, the profile and the unit symlinks all land, and
-    ## root builds without the daemon anyway. /nix pre-created so even the
-    ## single-user fallback finds it already in place instead of asking sudo.
-    mkdir -m 0755 /nix
-    sh install --daemon || sh install --no-daemon || [[ -x $NIX_BIN ]]
+### Release package from the builder stage
+GUFO_PATH=$(cat /gufo-path)
+if [[ ! -x $GUFO_PATH/bin/gufo ]]; then
+    echo "gufo build output missing from the builder stage: $GUFO_PATH" >&2
+    exit 1
 fi
-mkdir -p /etc/nix
-grep -q '^allowed-users' /etc/nix/nix.conf 2>/dev/null ||
-    echo 'allowed-users = root @wheel' >> /etc/nix/nix.conf
-## Only the multi-user install ships the unit; single-user fallback leaves no
-## unit behind, so enable it when it is there and stay quiet when it is not.
-if [[ -e /etc/systemd/system/nix-daemon.service ]]; then
-    systemctl enable nix-daemon.service
-fi
-
-### Release package with the extension SDK
-out=$($NIX_BIN build --print-out-paths "$FLAKE#release-sdk")
-ln -sfn "$out/bin/gufo" /usr/bin/gufo
+ln -sfn "$GUFO_PATH/bin/gufo" /usr/bin/gufo
 ## nix on the default loader path so host users can run the sanctioned
 ## extension flow without sourcing profiles.
 ln -sfn "$NIX_BIN" /usr/bin/nix
+
+### Host-side daemon setup: builds for unprivileged users go through the
+### daemon as the nixbld build users (same gid/uid range the upstream
+### multi-user installer uses), so wheel users need no sudo.
+if ! getent group nixbld >/dev/null; then
+    groupadd -g 30000 nixbld
+    for i in $(seq 1 32); do
+        useradd -u $((30000 + i)) -g nixbld -d /var/empty -s /sbin/nologin \
+            -c "Nix build user $i" "nixbld$i"
+    done
+fi
+mkdir -p /etc/nix
+cat > /etc/nix/nix.conf <<'EOF'
+build-users-group = nixbld
+allowed-users = root @wheel
+EOF
+cat > /etc/systemd/system/nix-daemon.service <<'EOF'
+[Unit]
+Description=Nix build daemon
+[Service]
+ExecStart=/nix/var/nix/profiles/default/bin/nix-daemon
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl enable nix-daemon.service
 
 ### Unlimited locked memory, per gufo's install docs: with memlock capped,
 ### GPU work can stall for seconds while the kernel compacts memory.
@@ -75,13 +79,13 @@ fi
 
 /usr/bin/gufo --version || true
 
-echo "gufo ${GUFO_VERSION} installed from ${FLAKE}#release-sdk."
+echo "gufo ${GUFO_VERSION} installed from the builder stage (${GUFO_PATH})."
 echo "Check the host with: gufo diagnose"
 echo "Serve a model with: gufo serve --host 0.0.0.0 --port 8080 llm --model <path-or-id>"
 echo "(Users need access to /dev/kfd, /dev/dri and /dev/accel/accel0 --"
 echo " sudo usermod -aG video,render \$USER if gufo diagnose asks for it.)"
 echo "Source extensions build in gufo's own environment:"
-echo "  nix develop ${FLAKE} -c gufo extension install <name>"
+echo "  nix develop github:gufo-org/gufo/v${GUFO_VERSION} -c gufo extension install <name>"
 
 ### On-demand gufo server unit (shipped, deliberately NOT enabled)
 ## The Qwen4-35B-A3B server unit lands in /etc/skel so new accounts get it.
