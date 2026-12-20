@@ -27,6 +27,9 @@ Item {
   property string fontFamily: Style.font.family
 
   signal closed()
+  // Panel resizes change what the body flick can afford; the card height binds
+  // to the flick, so the hook lives here (root/scrim), not on the card.
+  onHeightChanged: if (cardColumn) cardColumn.updateBodyHeight()
 
   readonly property string modelId: model ? String(model.recipe || model.target || "") : ""
   readonly property string modelName: model ? String(model.name || model.recipe || model.target || "") : ""
@@ -51,6 +54,31 @@ Item {
   property string statusText: ""
   property string statusKind: ""        // "" | "ok" | "err"
 
+  // ---- typed-number commit ----
+  // The Basic SpinBox ships a plain TextInput as contentItem: Return and blur
+  // never commit it, and the style's spin arrows are inert indicators, so a
+  // typed value used to be dropped on Save. Wire each field's input to a
+  // commit here (the file we own) instead of patching upstream NumberField.
+  function commitField(nf, prop) {
+    var input = nf.field.contentItem
+    var v = parseInt(input.text, 10)
+    if (isNaN(v)) { input.text = nf.field.displayText; return }
+    var c = Math.max(nf.from, Math.min(nf.to, v))
+    root[prop] = c
+    input.text = String(c)
+  }
+  function wireField(nf, prop) {
+    var input = nf.field.contentItem
+    input.accepted.connect(function() { root.commitField(nf, prop) })
+    input.activeFocusChanged.connect(function() { if (!input.activeFocus) root.commitField(nf, prop) })
+  }
+  // Presets/reload move the value behind a field whose text binding typing
+  // already broke; re-sync the visible text when the field is not focused.
+  function refreshField(nf) {
+    var input = nf.field.contentItem
+    if (!input.activeFocus) input.text = nf.field.displayText
+  }
+
   // ---- one-click presets ----
   readonly property var presets: [
     { name: "Balanced",     ctx: 0,     maxTokens: 2048, think: "auto", effort: "medium", budget: -1,   yarn: false, cacheRam: "off",        sessions: 0, seed: -1, minP: "0.05", repeatPenalty: "1.10", extra: "" },
@@ -63,8 +91,17 @@ Item {
     dCtx = p.ctx; dMaxTokens = p.maxTokens; dThink = p.think; dEffort = p.effort
     dBudget = p.budget; dYarn = p.yarn; dCacheRam = p.cacheRam; dSessions = p.sessions
     dSeed = p.seed; dMinP = p.minP; dRepeatPenalty = p.repeatPenalty; dExtra = p.extra
+    refreshFields()
     statusText = "Preset “" + p.name + "” — press Save to apply"
     statusKind = ""
+  }
+
+  function refreshFields() {
+    root.refreshField(ctxField)
+    root.refreshField(maxTokensField)
+    root.refreshField(budgetField)
+    root.refreshField(sessionsField)
+    root.refreshField(seedField)
   }
 
   // ---- RAM-cache label <-> byte value ----
@@ -126,6 +163,7 @@ Item {
           root.dMinP = g.min_p === undefined || g.min_p === null ? "0.05" : String(g.min_p)
           root.dRepeatPenalty = g.repeat_penalty === undefined || g.repeat_penalty === null ? "1.10" : String(g.repeat_penalty)
           root.dExtra = g.extra === undefined || g.extra === null ? "" : String(g.extra)
+          refreshFields()
         } catch (e) {
           root.statusText = "Could not read the current settings"
           root.statusKind = "err"
@@ -237,17 +275,19 @@ Item {
       id: card
       anchors.centerIn: parent
       width: Math.min(parent.width - Style.space(32), Style.space(680))
-      // BorderSurface is a plain Rectangle, so its implicitHeight is 0 — sizing
-      // the card by it collapsed the card to nothing (only the scrim showed).
-      // Size it from the content instead, the way ConfirmDialog does.
+      // BorderSurface is a plain Rectangle (implicitHeight 0), and the body is a
+      // Flickable (also implicitHeight 0), so the column's implicitHeight does
+      // not reserve room for either: sizing the card by it collapsed the card or
+      // clipped the flick at the card edge, leaving the tail sections and
+      // Save/Reset unreachable. Size the card from the fixed rows plus the
+      // flick's actual height; updateBodyHeight keeps the flick within the cap.
       height: Math.min(parent.height - Style.space(32),
-        card.contentTopInset + card.contentBottomInset + cardColumn.implicitHeight)
+        card.contentTopInset + card.contentBottomInset + cardColumn.fixedRows + bodyFlick.height)
       color: root.surface
       borderSpec: Border.localOrSurfaceSpec("popups", "border", Commons.Color.popups.border, Commons.Color.popups.border, Style.normalBorderWidth)
       radius: Style.cornerRadius
       padding: Style.spacing.popupPadding
       clip: true
-      onHeightChanged: cardColumn.updateBodyHeight()
 
       // Clicks on the card are swallowed so they don't reach the scrim.
       MouseArea { anchors.fill: parent; onClicked: function(mouse) { mouse.accepted = true } }
@@ -301,15 +341,17 @@ Item {
           + buttonsRow.implicitHeight + cardColumn.spacing * 6
 
         function updateBodyHeight() {
-          var avail = card.height - card.contentTopInset - card.contentBottomInset - fixedRows
-          bodyFlick.height = Math.max(Style.space(96),
+          // card.parent is the scrim (the panel body), not the card itself.
+          var cap = card.parent.height - Style.space(32)
+          var avail = cap - card.contentTopInset - card.contentBottomInset - fixedRows
+          bodyFlick.height = Math.max(40,
             Math.min(contentColumn.implicitHeight, Style.space(430), avail))
         }
 
         Flickable {
           id: bodyFlick
           width: parent.width
-          height: Math.min(contentColumn.implicitHeight, Style.space(430))
+          height: 40
           contentHeight: contentColumn.implicitHeight
           clip: true
           boundsBehavior: Flickable.StopAtBounds
@@ -331,16 +373,20 @@ Item {
                 width: parent.width
                 spacing: Style.space(10)
                 NumberField {
+                  id: ctxField
                   label: "Context (tokens)"; from: 0; to: 2097152; stepSize: 1024
                   fieldWidth: parent.width
                   value: root.dCtx; foreground: root.foreground; accent: root.accent; fontFamily: root.fontFamily
                   onModified: function(v) { root.dCtx = v }
+                  Component.onCompleted: root.wireField(ctxField, "dCtx")
                 }
                 NumberField {
+                  id: maxTokensField
                   label: "Max new tokens"; from: -1; to: 1048576; stepSize: 256
                   fieldWidth: parent.width
                   value: root.dMaxTokens; foreground: root.foreground; accent: root.accent; fontFamily: root.fontFamily
                   onModified: function(v) { root.dMaxTokens = v }
+                  Component.onCompleted: root.wireField(maxTokensField, "dMaxTokens")
                 }
               }
               Text { width: parent.width; text: "0 context uses the model's native length · -1 max tokens generates until the context fills"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; wrapMode: Text.WordWrap; textFormat: Text.PlainText }
@@ -366,10 +412,12 @@ Item {
                   onChanged: function(v) { root.dEffort = v }
                 }
                 NumberField {
+                  id: budgetField
                   label: "Budget"; from: -1; to: 1048576; stepSize: 512
                   fieldWidth: parent.width
                   value: root.dBudget; foreground: root.foreground; accent: root.accent; fontFamily: root.fontFamily
                   onModified: function(v) { root.dBudget = v }
+                  Component.onCompleted: root.wireField(budgetField, "dBudget")
                 }
               }
               Text { width: parent.width; text: "Budget: -1 unlimited · 0 off · tokens spent reasoning before an answer is forced"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; wrapMode: Text.WordWrap; textFormat: Text.PlainText }
@@ -400,10 +448,12 @@ Item {
                   onChanged: function(v) { root.dCacheRam = root.cacheRamFromLabel(v) }
                 }
                 NumberField {
+                  id: sessionsField
                   label: "GPU sessions"; from: 0; to: 64; stepSize: 1
                   fieldWidth: parent.width
                   value: root.dSessions; foreground: root.foreground; accent: root.accent; fontFamily: root.fontFamily
                   onModified: function(v) { root.dSessions = v }
+                  Component.onCompleted: root.wireField(sessionsField, "dSessions")
                 }
               }
               Text { width: parent.width; text: "0 sessions is automatic · RAM cache keeps the model hot in memory"; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; wrapMode: Text.WordWrap; textFormat: Text.PlainText }
@@ -424,10 +474,12 @@ Item {
                 spacing: Style.space(10)
 
                 NumberField {
+                  id: seedField
                   label: "Seed"; from: -1; to: 2147483647; stepSize: 1
                   fieldWidth: parent.width
                   value: root.dSeed; foreground: root.foreground; accent: root.accent; fontFamily: root.fontFamily
                   onModified: function(v) { root.dSeed = v }
+                  Component.onCompleted: root.wireField(seedField, "dSeed")
                 }
                 Column {
                   width: parent.width
@@ -487,9 +539,16 @@ Item {
           id: buttonsRow
           width: parent.width
           spacing: Style.space(8)
-          Item { width: parent.width; height: 1 }   // spacer pushes the buttons right
-          Button { text: "Reset"; bordered: true; foreground: root.dim; enabled: !root.busy; onClicked: root.doReset() }
-          Button { text: "Save"; selected: true; foreground: root.foreground; enabled: !root.busy && root.loaded; onClicked: root.doSave() }
+          // Spacer pushes the buttons right. It must flex to the leftover
+          // width: a fixed parent.width spacer makes the Row wider than the
+          // card, painting Save/Reset outside it.
+          Item {
+            width: Math.max(0, buttonsRow.width - resetBtn.implicitWidth
+              - saveBtn.implicitWidth - buttonsRow.spacing * 2)
+            height: 1
+          }
+          Button { id: resetBtn; text: "Reset"; bordered: true; foreground: root.dim; enabled: !root.busy; onClicked: root.doReset() }
+          Button { id: saveBtn; text: "Save"; selected: true; foreground: root.foreground; enabled: !root.busy && root.loaded; onClicked: root.doSave() }
         }
       }
     }
