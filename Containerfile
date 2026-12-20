@@ -14,7 +14,7 @@ RUN nix build --extra-experimental-features "nix-command flakes" \
 ## Source checkout at the same pinned tag: some extension modules verify
 ## GUFO_CHECKOUT against a real tree (qwen4moe_flavors checks public headers;
 ## the SDK stand-in carries no include dirs). gufo-install.sh ships it.
-RUN nix shell nixpkgs#git -c git clone --depth 1 --branch "v${GUFO_VERSION}" \
+RUN nix shell --extra-experimental-features "nix-command flakes" nixpkgs#git -c git clone --depth 1 --branch "v${GUFO_VERSION}" \
     https://github.com/gufo-org/gufo /gufo-src \
     && rm -rf /gufo-src/.git
 
