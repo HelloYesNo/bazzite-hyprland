@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# gufo-session-park — temporarily stop active `gufo serve` sessions to free host/GPU memory
+# for heavy tasks (parity-oracle runs, large builds), and restore them afterwards.
+#
+# Modes:
+#   status            list active serve sessions (pid, ports, harness connections) + parked ones
+#   park              save each session's cmdline, SIGINT -> SIGTERM -> SIGKILL, wait for exit
+#   restore           replay saved cmdlines in the background; wait until each port accepts
+#
+# Hard safety rule: this helper never parks a session whose ports have an ESTABLISHED
+# connection from an agent harness (omp/pi) when invoked FROM that agent's process chain —
+# parking would sever the caller's own inference mid-task. Run from your own shell to
+# override; then harness connections only produce a warning, not a refusal.
+set -euo pipefail
+
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/gufo-park"
+HARNESS_COMM_RE='^(omp|pi|pi-agent)$'
+WAIT_EXIT=30        # seconds after SIGINT before escalating
+WAIT_SERVE=240      # seconds to wait for a restored session's port to accept
+
+die() { echo "gufo-session-park: $*" >&2; exit 2; }
+
+# True when an ancestor of this process is an agent harness.
+agent_invoked() {
+    local p=$$ comm parent
+    while [ "$p" -gt 1 ]; do
+        comm=$(cat "/proc/$p/comm" 2>/dev/null) || return 1
+        [[ "$comm" =~ $HARNESS_COMM_RE ]] && return 0
+        parent=$(awk '{print $4}' "/proc/$p/stat" 2>/dev/null) || return 1
+        [ -n "$parent" ] && [ "$parent" != "$p" ] || return 1
+        p=$parent
+    done
+    return 1
+}
+
+# Topmost pids whose cmdline contains "gufo serve" (wrapper/child duplicates collapse).
+session_roots() {
+    local p cur parent out=()
+    for p in $(pgrep -f 'gufo serve' 2>/dev/null || true); do
+        cur=$p
+        while :; do
+            parent=$(awk '{print $4}' "/proc/$cur/stat" 2>/dev/null) || break
+            grep -qa 'gufo serve' "/proc/$parent/cmdline" 2>/dev/null && cur=$parent || break
+        done
+        out+=("$cur")
+    done
+    printf '%s\n' "${out[@]}" | sort -u
+}
+
+session_ports() { # $1 pid -> listening ports owned by it, space-separated
+    ss -tlnpH 2>/dev/null | grep -F "pid=$1," | awk '{print $4}' | sed 's/.*://' | sort -un
+}
+
+harness_on_port() { # $1 port -> exit 0 if a harness process holds an established connection
+    local p comm
+    for p in $(ss -tnpH state established "( dport = :$1 or sport = :$1 )" 2>/dev/null \
+               | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u); do
+        comm=$(cat "/proc/$p/comm" 2>/dev/null || true)
+        [[ "$comm" =~ $HARNESS_COMM_RE ]] && return 0
+    done
+    return 1
+}
+
+cmdline_of() { tr '\0' ' ' < "/proc/$1/cmdline"; }
+
+do_status() {
+    local roots; roots=$(session_roots)
+    if [ -n "$roots" ]; then
+        echo "Active serve sessions:"
+        local p port
+        for p in $roots; do
+            printf '  pid %s' "$p"
+            for port in $(session_ports "$p"); do
+                printf ' :%s' "$port"
+                harness_on_port "$port" && printf ' [harness connected]'
+            done
+            printf '\n    %s\n' "$(cmdline_of "$p" | cut -c1-160)"
+        done
+    else
+        echo "Active serve sessions: none"
+    fi
+    local f found=0
+    for f in "$STATE"/*.cmd; do
+        [ -e "$f" ] || continue
+        found=1
+        echo "Parked: $(basename "$f" .cmd) ($(cat "$(dirname "$f")/$(basename "$f" .cmd).ts" 2>/dev/null))"
+        echo "    $(cut -c1-160 "$f")"
+    done
+    [ "$found" = 1 ] || echo "Parked: none"
+}
+
+do_park() {
+    local roots; roots=$(session_roots)
+    if [ -z "$roots" ]; then echo "no active gufo serve sessions"; return 0; fi
+    local agent=0; agent_invoked && agent=1
+    mkdir -p "$STATE"
+    local p port blocked cmd i
+    for p in $roots; do
+        blocked=0
+        for port in $(session_ports "$p"); do
+            if harness_on_port "$port"; then
+                if [ "$agent" = 1 ]; then
+                    die "refusing to park pid $p: the agent harness is connected on :$port; parking would sever this task's own inference. Run 'gufo-session-park park' from your own shell, or proceed under contention."
+                fi
+                echo "warning: harness connection on :$port — parking will interrupt agent inference"
+            fi
+        done
+        cmd=$(cmdline_of "$p")
+        printf '%s\n' "$cmd" > "$STATE/$p.cmd"
+        date +%s > "$STATE/$p.ts"
+        kill -INT "$p" 2>/dev/null || true
+        i=0
+        while [ -d "/proc/$p" ] && [ "$i" -lt "$WAIT_EXIT" ]; do sleep 1; i=$((i + 1)); done
+        if [ -d "/proc/$p" ]; then kill -TERM "$p" 2>/dev/null || true; sleep 5; fi
+        if [ -d "/proc/$p" ]; then
+            kill -KILL "$p" 2>/dev/null || true
+            echo "pid $p needed SIGKILL to stop"
+        else
+            echo "parked pid $p: $(printf '%s' "$cmd" | cut -c1-90)..."
+        fi
+    done
+}
+
+do_restore() {
+    local f found=0 p cmd port i ok
+    for f in "$STATE"/*.cmd; do
+        [ -e "$f" ] || continue
+        found=1
+        p=$(basename "$f" .cmd)
+        cmd=$(<"$f")
+        # Skip if an identical session is already running (manual restore happened).
+        local root
+        for root in $(session_roots); do
+            if [ "$(cmdline_of "$root")" = "$cmd" ]; then
+                echo "pid $p: already serving with the same cmdline; dropping parked entry"
+                rm -f "$f" "$STATE/$p.ts"
+                continue 2
+            fi
+        done
+        echo "restoring pid $p record..."
+        setsid nohup bash -c "$cmd" >> "$STATE/$p.log" 2>&1 &
+        port=$(printf '%s' "$cmd" | grep -oE '(^| )(-p|--port) [0-9]+' | grep -oE '[0-9]+$' | head -1 || true)
+        if [ -z "$port" ]; then
+            echo "  launched (no --port in cmdline; not verifying)"
+            rm -f "$f" "$STATE/$p.ts"
+            continue
+        fi
+        ok=0; i=0
+        while [ "$i" -lt "$WAIT_SERVE" ]; do
+            if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then ok=1; break; fi
+            sleep 2; i=$((i + 2))
+        done
+        if [ "$ok" = 1 ]; then
+            echo "  serving on :$port after ~${i}s"
+            rm -f "$f" "$STATE/$p.ts"
+        else
+            mv "$f" "$STATE/$p.cmd.failed"
+            die "pid $p record did not serve on :$port within ${WAIT_SERVE}s; cmdline kept at $STATE/$p.cmd.failed, log at $STATE/$p.log"
+        fi
+    done
+    [ "$found" = 1 ] && return 0 || { echo "nothing parked"; return 0; }
+}
+
+case "${1:-status}" in
+    status)  do_status ;;
+    park)    do_park ;;
+    restore) do_restore ;;
+    *)       die "usage: gufo-session-park [status|park|restore]" ;;
+esac

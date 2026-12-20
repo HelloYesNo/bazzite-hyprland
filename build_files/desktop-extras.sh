@@ -23,6 +23,11 @@ EX=/tmp/desktop-extras
 ## llm-hold: unload the active model unit, run a memory-heavy command, then
 ## reload the model and wait until it is healthy again — lets an agent free RAM
 ## for a build and have the local model back when the command finishes.
+## gufo-session-park: park/restore *ad-hoc* `gufo serve` sessions (no systemd
+## unit) around heavy tasks, with a status view; refuses to park a session the
+## calling agent harness is connected through (that would sever its own
+## inference). Unit-managed models are llm-hold's job — this covers raw
+## `gufo serve llm` processes like the ones started from a shell or panel.
 ## gufo-agents-status: keeps the Omarchy agents-panel status file in step with
 ## the gufo units so the panel lists the local model without omarchy-local-ai.
 ## omarchy-screenshot: Omarchy's screenshot flow without omasnap (needs Qt 6.12,
@@ -34,6 +39,7 @@ install -m0755 "$EX"/sys-resources \
                "$EX"/gufo-store \
                "$EX"/gufo-dflash2-fix \
                "$EX"/llm-hold \
+               "$EX"/gufo-session-park \
                "$EX"/gufo-agents-status \
                "$EX"/omarchy-screenshot \
                /usr/bin/
