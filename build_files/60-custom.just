@@ -121,3 +121,35 @@ clean-gnome-flatpaks:
     printf '  %s\n' "${present[@]}"
     sudo flatpak uninstall -y --non-interactive "${present[@]}"
     echo "Done. App data was left in place; reinstall anything you want with flatpak install."
+
+# Prepare a gufo source extension's cargo registry before `gufo extension
+# install` builds it offline. Extensions compile with the exact toolchain gufo
+# was built with (the nix store); their cargo runs --frozen, so the registry
+# must exist in CARGO_HOME first. Version pinned to the Containerfile's
+# GUFO_VERSION default (0.43.0); bump both together.
+[group("gufo")]
+gufo-ext-prepare:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    name="${1:?usage: ujust gufo-ext-prepare <extension-name>}"
+    manifest="$(find "$HOME/.local/share/gufo/extensions/$name" -maxdepth 3 -name Cargo.toml -print -quit 2>/dev/null)"
+    if [[ -z $manifest ]]; then
+      echo "gufo-ext-prepare: no source checkout for '$name' under ~/.local/share/gufo/extensions -- install the extension first (its build will fail until prepared)." >&2
+      exit 1
+    fi
+    echo "Fetching the cargo registry for '$name' in gufo's build environment..."
+    exec nix develop github:gufo-org/gufo/v0.43.0 -c cargo fetch --locked --manifest-path "$manifest"
+
+# Visual check of the agents-panel run-settings editor: opens it over a real
+# model row in its own overlay window (no panel, no gear click). Quit with the
+# button in the window, or: pkill -f gufo-test
+[group("gufo")]
+run-settings-test:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    harness=/usr/share/gufo-test
+    if [[ ! -f $harness/shell.qml ]]; then
+      echo "run-settings-test: harness missing from the image" >&2
+      exit 1
+    fi
+    exec quickshell -p "$harness"

@@ -11,6 +11,12 @@ ARG GUFO_VERSION
 RUN nix build --extra-experimental-features "nix-command flakes" \
  --accept-flake-config \
  --print-out-paths "github:gufo-org/gufo/v${GUFO_VERSION}#release-sdk" > /gufo-path
+## Source checkout at the same pinned tag: some extension modules verify
+## GUFO_CHECKOUT against a real tree (qwen4moe_flavors checks public headers;
+## the SDK stand-in carries no include dirs). gufo-install.sh ships it.
+RUN nix shell nixpkgs#git -c git clone --depth 1 --branch "v${GUFO_VERSION}" \
+    https://github.com/gufo-org/gufo /gufo-src \
+    && rm -rf /gufo-src/.git
 
 FROM scratch AS ctx
 COPY build_files /
@@ -193,6 +199,7 @@ RUN --mount=type=bind,from=ctx,source=/dev-tools.sh,target=/tmp/dev-tools.sh \
 ## source extensions install on the host through nix develop without sudo.
 COPY --from=gufo-builder /nix /nix
 COPY --from=gufo-builder /gufo-path /gufo-path
+COPY --from=gufo-builder /gufo-src /gufo-src
 RUN --mount=type=bind,from=ctx,source=/gufo-install.sh,target=/tmp/gufo-install.sh \
     --mount=type=cache,dst=/var/cache \
     bash /tmp/gufo-install.sh

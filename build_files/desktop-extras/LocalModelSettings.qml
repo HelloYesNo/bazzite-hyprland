@@ -54,7 +54,7 @@ Item {
   // ---- one-click presets ----
   readonly property var presets: [
     { name: "Balanced",     ctx: 0,     maxTokens: 2048, think: "auto", effort: "medium", budget: -1,   yarn: false, cacheRam: "off",        sessions: 0, seed: -1, minP: "0.05", repeatPenalty: "1.10", extra: "" },
-    { name: "Long context", ctx: 32768, maxTokens: 4096, think: "auto", effort: "high",   budget: -1,   yarn: true,  cacheRam: "off",        sessions: 0, seed: -1, minP: "0.05", repeatPenalty: "1.10", extra: "" },
+    { name: "Long context", ctx: 131072, maxTokens: 4096, think: "auto", effort: "high",   budget: -1,   yarn: false, cacheRam: "off",        sessions: 0, seed: -1, minP: "0.05", repeatPenalty: "1.10", extra: "" },
     { name: "Speed first",  ctx: 4096,  maxTokens: 1024, think: "off",  effort: "low",    budget: 0,    yarn: false, cacheRam: "2147483648", sessions: 4, seed: -1, minP: "0.05", repeatPenalty: "1.05", extra: "" },
     { name: "Thinking",     ctx: 16384, maxTokens: 8192, think: "on",   effort: "high",   budget: 8192, yarn: false, cacheRam: "off",        sessions: 0, seed: -1, minP: "0.05", repeatPenalty: "1.10", extra: "" }
   ]
@@ -388,6 +388,7 @@ Item {
                 checked: root.dYarn
                 onClicked: root.dYarn = !root.dYarn
               }
+              Text { visible: root.dYarn; width: parent.width; text: "gufo rejects YaRN while the context stays within the model's native length (Qwen4: 1048576) -- leave it off unless you stretch past native"; color: Commons.Color.urgent; font.family: root.fontFamily; font.pixelSize: Style.font.caption; wrapMode: Text.WordWrap; textFormat: Text.PlainText }
               Column {
                 width: parent.width
                 spacing: Style.space(10)

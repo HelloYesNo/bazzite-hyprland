@@ -224,6 +224,24 @@ if [[ -f $PANEL_QML && -f "$EX"/LocalModelSettings.qml && -f "$EX"/agents-panel-
 else
     echo "note: agents Panel.qml or the run-settings editor/patcher missing; gear not added" >&2
 fi
+## The editor ships with a standalone harness (run-settings-harness.qml) that
+## opens it over a real model row in its own overlay window -- no panel, no
+## gear click needed. quickshell takes a project dir, not a config file, so the
+## harness ships as its own tiny project under /usr/share/gufo-test: shell.qml
+## plus symlinks to the shell's Commons/Ui and the patched editor beside it
+## (same-directory resolution, like the patched panel). ujust
+## run-settings-test launches it; qmllint checks it like any widget (qs.*
+## import warnings are noise outside the running shell).
+GUFOTEST=/usr/share/gufo-test
+if [[ -d $AGENTS_DIR && -f "$EX"/run-settings-harness.qml ]]; then
+    mkdir -p "$GUFOTEST"
+    install -m0644 "$EX"/run-settings-harness.qml "$GUFOTEST"/shell.qml
+    ln -sfn /usr/share/omarchy/shell/Commons "$GUFOTEST"/Commons
+    ln -sfn /usr/share/omarchy/shell/Ui "$GUFOTEST"/Ui
+    ln -sfn "$AGENTS_DIR"/LocalModelSettings.qml "$GUFOTEST"/LocalModelSettings.qml
+else
+    echo "note: agents plugins dir missing; run-settings harness not shipped" >&2
+fi
 
 ### 10. Existing accounts
 ## /etc/skel only covers accounts created later. An existing account gets the

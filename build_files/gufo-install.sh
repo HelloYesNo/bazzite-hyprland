@@ -35,6 +35,22 @@ ln -sfn "$GUFO_PATH/bin/gufo" /usr/bin/gufo
 ## extension flow without sourcing profiles.
 ln -sfn "$NIX_BIN" /usr/bin/nix
 
+### Source checkout for extensions that verify GUFO_CHECKOUT
+## Some extension modules check gufo's source tree for public headers (the
+## SDK stand-in carries no include dirs), so ship the pinned tag's checkout
+## and point GUFO_CHECKOUT at it for every login shell.
+if [[ -d /gufo-src ]]; then
+    mkdir -p /usr/share/gufo-src
+    cp -a /gufo-src/. /usr/share/gufo-src/
+    rm -rf /gufo-src
+    cat > /etc/profile.d/gufo-checkout.sh <<'EOF'
+# gufo source checkout: extension modules that verify GUFO_CHECKOUT
+# (e.g. qwen4moe_flavors) read public headers from this tree.
+export GUFO_CHECKOUT=/usr/share/gufo-src
+EOF
+    chmod 0644 /etc/profile.d/gufo-checkout.sh
+fi
+
 ### Host-side daemon setup: builds for unprivileged users go through the
 ### daemon as the nixbld build users (same gid/uid range the upstream
 ### multi-user installer uses), so wheel users need no sudo.
