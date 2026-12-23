@@ -285,9 +285,16 @@ registry_build() {
             local id dir wentry dentry mentry wrepo gguf quant fam dfp mmp
             id=$(jq -r '.id' <<<"$m")
             dir="$MODELS_DIR/$id"
-            wentry=$(jq -r '.components[] | select(.role=="weights") | .files[0].path' <<<"$m")
-            dentry=$(jq -r '.components[] | select(.role=="dflash2") | .files[0].path // empty' <<<"$m")
-            mentry=$(jq -r '.components[] | select(.role=="mmproj") | .files[0].path // empty' <<<"$m")
+            # A component's authoritative path is `entry`; `files` is a download
+            # manifest whose order carries no meaning (a weights component can
+            # list LICENSE.md ahead of the GGUF). Prefer entry, fall back to
+            # files[0]. Drafter/vision paths must be GGUFs: stray repo files
+            # (config.json, model.safetensors) recorded as components never serve.
+            wentry=$(jq -r '.components[] | select(.role=="weights") | (.entry // .files[0].path // empty)' <<<"$m")
+            dentry=$(jq -r '.components[] | select(.role=="dflash2") | (.entry // .files[0].path // empty)' <<<"$m")
+            mentry=$(jq -r '.components[] | select(.role=="mmproj") | (.entry // .files[0].path // empty)' <<<"$m")
+            case "$dentry" in *.gguf) ;; *) dentry="";; esac
+            case "$mentry" in *.gguf) ;; *) mentry="";; esac
             wrepo=$(jq -r '.components[] | select(.role=="weights") | .repo // empty' <<<"$m")
             gguf="$dir/$wentry"
             if [ ! -e "$gguf" ]; then continue; fi
@@ -548,7 +555,9 @@ effective_settings() {
         ($saved.speculative // (if $runner == "gufo" then (if $rspec != "" then $rspec elif $rdf != "" then "dflash2" else "" end) else "" end)) as $spec
         | ($saved.dflash_model // (if $rdf != "" then $rdf else null end)) as $df
         | ($saved.mmproj // (if $rmm != "" then $rmm else null end)) as $mm
-        | ($saved.vision // (if $mm != null then true else false end)) as $vision
+        # has() not //: jq treats a saved `false` as falsy, so an explicit
+        # "vision off" must survive the mmproj-exists default.
+        | (if ($saved | has("vision")) then $saved.vision else (if $mm != null then true else false end) end) as $vision
         | $saved + {
             speculative: (if $spec == "" then null else $spec end),
             dflash_model: $df,
