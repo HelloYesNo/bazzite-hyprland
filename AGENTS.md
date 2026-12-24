@@ -54,7 +54,7 @@ Caveats (template leftovers — verify before relying on them):
 
 - Shell: `set -ouex pipefail` (a few `set -euo pipefail`); kebab-case script names; `omarchy-*` helper prefix; guarded idempotent patches that *report* upstream drift instead of mis-patching.
 - dnf5 rejects explicitly-requested already-installed packages — filter with `rpm -q` first (the `missing=()` idiom).
-- Every download is version + sha256-pinned (`OMARCHY_VERSION=v4.6.0`, `GUFO_VERSION=0.43.0`, `QUICKSHELL_VERSION=v0.3.2`, `MISE_VERSION`, `XWIN_VERSION`, omarchy-local-ai `v0.25.0`).
+- Every download is version + sha256-pinned (`OMARCHY_VERSION=v4.6.0`, `GUFO_VERSION=0.44.0`, `QUICKSHELL_VERSION=v0.3.2`, `MISE_VERSION`, `XWIN_VERSION`, omarchy-local-ai `v0.25.0`).
 - Hyprland 0.57 uses the Lua dispatcher API: `hyprctl dispatch 'hl.dsp.exit()'`.
 - QML/Quickshell widgets: `import qs.Commons` / `import qs.Ui`. Size popup cards from explicit content math — `BorderSurface` is a plain `Rectangle` whose `implicitHeight` is `0` (see `ConfirmDialog.qml`; `LocalModelSettings.qml` follows the same pattern).
 

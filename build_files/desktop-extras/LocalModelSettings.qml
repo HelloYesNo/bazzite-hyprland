@@ -344,8 +344,10 @@ Item {
           // card.parent is the scrim (the panel body), not the card itself.
           var cap = card.parent.height - Style.space(32)
           var avail = cap - card.contentTopInset - card.contentBottomInset - fixedRows
-          bodyFlick.height = Math.max(40,
-            Math.min(contentColumn.implicitHeight, Style.space(430), avail))
+          // No arbitrary height clamp: when the panel can afford the whole body
+          // it gets all of it (nothing left to scroll); only a short panel shrinks
+          // the flick, and then the always-on scrollbar reaches the tail sections.
+          bodyFlick.height = Math.max(40, Math.min(contentColumn.implicitHeight, avail))
         }
 
         Flickable {
@@ -355,7 +357,9 @@ Item {
           contentHeight: contentColumn.implicitHeight
           clip: true
           boundsBehavior: Flickable.StopAtBounds
-          ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+          // AlwaysOn: on a short panel the Advanced section and Save/Reset are only
+          // reachable by dragging this bar; AsNeeded left it invisible until hover.
+          ScrollBar.vertical: ScrollBar { policy: ScrollBar.AlwaysOn }
 
           Column {
             id: contentColumn

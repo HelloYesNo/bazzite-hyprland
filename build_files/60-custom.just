@@ -126,7 +126,7 @@ clean-gnome-flatpaks:
 # install` builds it offline. Extensions compile with the exact toolchain gufo
 # was built with (the nix store); their cargo runs --frozen, so the registry
 # must exist in CARGO_HOME first. Version pinned to the Containerfile's
-# GUFO_VERSION default (0.43.0); bump both together.
+# GUFO_VERSION default (0.44.0); bump both together.
 [group("gufo")]
 gufo-ext-prepare:
     #!/usr/bin/env bash
@@ -142,7 +142,7 @@ gufo-ext-prepare:
       exit 1
     fi
     echo "Fetching the cargo registry for '$name' in gufo's build environment..."
-    exec nix develop github:gufo-org/gufo/v0.43.0 -c cargo fetch --locked --manifest-path "$manifest"
+    exec nix develop github:gufo-org/gufo/v0.44.0 -c cargo fetch --locked --manifest-path "$manifest"
 
 # Visual check of the agents-panel run-settings editor: opens it over a real
 # model row in its own overlay window (no panel, no gear click). Quit with the
