@@ -21,7 +21,7 @@
 # statically.
 set -ouex pipefail
 
-GUFO_VERSION=${GUFO_VERSION:-0.43.0}
+GUFO_VERSION=${GUFO_VERSION:-0.44.0}
 NIX_BIN=/nix/var/nix/profiles/default/bin/nix
 
 ### Release package from the builder stage

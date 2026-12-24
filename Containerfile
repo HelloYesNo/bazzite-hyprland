@@ -2,7 +2,7 @@
 ### gufo builder: nix store closure for the release package + extension SDK.
 ### The image ships this store instead of the deb, so gufo and every source
 ### extension build share one toolchain (see gufo-install.sh).
-ARG GUFO_VERSION=0.43.0
+ARG GUFO_VERSION=0.44.0
 FROM docker.io/nixos/nix@sha256:0d27df6117ca4a3d8cf24ff931746dcaa0f3a3f1da7daab07e5599df34b30a6a AS gufo-builder
 ARG GUFO_VERSION
 ## The nixos/nix image ships with nix-command/flakes off; the flags re-enable
