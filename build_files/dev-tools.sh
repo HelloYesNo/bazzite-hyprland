@@ -20,6 +20,19 @@ dnf5 install -y --setopt=install_weak_deps=False \
     renderdoc apitrace vkBasalt \
     clinfo
 
+### PengVIn: running the recomp title natively (patched Mesa/RADV + Ray Regeneration)
+## PengVIn builds its patched RADV driver and the AMD Ray Regeneration bridge on
+## this machine, and its setup check answers an immutable host with "install
+## first" when a dependency is missing. Beyond what the groups above and the
+## Omarchy build steps already ship (libxcb-devel, wayland-devel, cargo, flex,
+## bison), three were verified missing on the 2026-12-24 image build:
+##   - libxshmfence-devel + libXrandr-devel: Fedora keeps the xshmfence >= 1.1
+##     and xrandr >= 1.3 pkg-config modules in the -devel packages, so the Mesa
+##     build cannot find them with the runtime libraries alone.
+##   - patch: RR's build runs `patch -p1` on dxil-spirv (its rdna4.patch).
+dnf5 install -y --setopt=install_weak_deps=False \
+    libxshmfence-devel libXrandr-devel patch
+
 ### ROCm / local AI (Strix Halo, gfx1151)
 ## The image already ships rocm-runtime, rocm-comgr, rocm-opencl and
 ## amd-smi/rocm-smi. What is missing is the HIP toolchain that torch-ROCm and
