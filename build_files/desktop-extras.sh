@@ -9,6 +9,12 @@ set -ouex pipefail
 
 EX=/tmp/desktop-extras
 
+## GUFO_INSTALL=0 ships without the local-LLM stack (the deck branch default):
+## no gufo/llm-hold binaries, no nix store, no local-AI bar widget or its
+## shell.json registration, no agents-status timer units, no run-settings
+## editor/harness. Everything else still lands.
+GUFO_INSTALL=${GUFO_INSTALL:-1}
+
 ### 1. Helper scripts, image-wide
 ## sys-resources: one-line CPU/GPU/RAM/GTT stats for the resources widget
 ## (btop semantics: aggregate all-core average from /proc/stat).
@@ -34,15 +40,18 @@ EX=/tmp/desktop-extras
 ## Fedora 45 ships 6.8): omarchy-capture-region smart picker -> grim -> save +
 ## clipboard + notification; honors OMASNAP_SCREENSHOT_DIR / OMARCHY_SCREENSHOT_DIR.
 install -m0755 "$EX"/sys-resources \
-               "$EX"/gufo-models \
-               "$EX"/gufo-models-menu \
-               "$EX"/gufo-store \
-               "$EX"/gufo-dflash2-fix \
-               "$EX"/llm-hold \
-               "$EX"/gufo-session-park \
-               "$EX"/gufo-agents-status \
                "$EX"/omarchy-screenshot \
                /usr/bin/
+if [[ $GUFO_INSTALL == 1 ]]; then
+    install -m0755 "$EX"/gufo-models \
+                   "$EX"/gufo-models-menu \
+                   "$EX"/gufo-store \
+                   "$EX"/gufo-dflash2-fix \
+                   "$EX"/llm-hold \
+                   "$EX"/gufo-session-park \
+                   "$EX"/gufo-agents-status \
+                   /usr/bin/
+fi
 
 ### 2. Bar widget modules (custom QML, type: "qml" in shell.json)
 ## local-ai.qml: the local-AI model store. Left-click opens a PopupCard panel
@@ -54,8 +63,10 @@ install -m0755 "$EX"/sys-resources \
 ## resources.qml: btop-style CPU/GPU/RAM/GTT readout with sparkline history,
 ## per-core tooltip, click opens btop.
 mkdir -p /etc/skel/.config/omarchy/bar/modules
-install -m0644 "$EX"/local-ai.qml "$EX"/resources.qml \
-    /etc/skel/.config/omarchy/bar/modules/
+install -m0644 "$EX"/resources.qml /etc/skel/.config/omarchy/bar/modules/
+if [[ $GUFO_INSTALL == 1 ]]; then
+    install -m0644 "$EX"/local-ai.qml /etc/skel/.config/omarchy/bar/modules/
+fi
 
 ### 3. Register the widgets in the skel shell.json layout
 ## local-ai goes after omarchy.agents in centerEnd; resources after the tray on
@@ -69,20 +80,22 @@ if [[ -f $SJ ]] && jq -e '.bar.layout' "$SJ" >/dev/null 2>&1; then
     ## in (packaged layout keeps agents in right; user layouts may move it to
     ## centerEnd); resources lands after the tray on the right. Both guarded
     ## against duplicates.
-    jq '
-      ((.bar.layout.centerEnd + .bar.layout.right) | map(.id)) as $ids
-      | if ($ids | index("local-ai")) then .
-        else
-          if (.bar.layout.centerEnd | map(.id) | index("omarchy.agents")) then
-            .bar.layout.centerEnd |= ((map(.id) | index("omarchy.agents")) as $i
-              | .[:$i + 1] + [{"id": "local-ai", "type": "qml"}] + .[$i + 1:])
-          elif (.bar.layout.right | map(.id) | index("omarchy.agents")) then
-            .bar.layout.right |= ((map(.id) | index("omarchy.agents")) as $i
-              | .[:$i + 1] + [{"id": "local-ai", "type": "qml"}] + .[$i + 1:])
-          else
-            .bar.layout.centerEnd += [{"id": "local-ai", "type": "qml"}]
-          end
-        end
+    jq --arg gufo "$GUFO_INSTALL" '
+      (if $gufo == "1" then
+         ((.bar.layout.centerEnd + .bar.layout.right) | map(.id)) as $ids
+         | if ($ids | index("local-ai")) then .
+           else
+             if (.bar.layout.centerEnd | map(.id) | index("omarchy.agents")) then
+               .bar.layout.centerEnd |= ((map(.id) | index("omarchy.agents")) as $i
+                 | .[:$i + 1] + [{"id": "local-ai", "type": "qml"}] + .[$i + 1:])
+             elif (.bar.layout.right | map(.id) | index("omarchy.agents")) then
+               .bar.layout.right |= ((map(.id) | index("omarchy.agents")) as $i
+                 | .[:$i + 1] + [{"id": "local-ai", "type": "qml"}] + .[$i + 1:])
+             else
+               .bar.layout.centerEnd += [{"id": "local-ai", "type": "qml"}]
+             end
+           end
+       else . end)
       | if ((.bar.layout.centerEnd + .bar.layout.right) | map(.id) | index("resources")) then .
         else
           .bar.layout.right |= ((map(.id) | index("omarchy.tray")) as $i
@@ -101,9 +114,11 @@ fi
 ## Keeps ~/.local/state/omarchy/agent-local/status.json fresh so the shell's
 ## agents panel lists the gufo model. Enable per account:
 ##   systemctl --user enable --now gufo-agents-status.timer
-mkdir -p /etc/skel/.config/systemd/user
-install -m0644 "$EX"/gufo-agents-status.service "$EX"/gufo-agents-status.timer \
-    /etc/skel/.config/systemd/user/
+if [[ $GUFO_INSTALL == 1 ]]; then
+    mkdir -p /etc/skel/.config/systemd/user
+    install -m0644 "$EX"/gufo-agents-status.service "$EX"/gufo-agents-status.timer \
+        /etc/skel/.config/systemd/user/
+fi
 
 ### 5. Bazzite keybinding fixes (skel bindings.lua)
 ## omasnap needs Qt 6.12 (Fedora 45 ships 6.8), so screenshots go through the
@@ -213,7 +228,7 @@ for t in qmllint qml; do
     fi
 done
 
-### 9. Agents-panel run-settings editor
+### 9. Agents-panel run-settings editor (skipped when GUFO_INSTALL=0)
 ## Adds a gear button to each local-model line in the agents panel that opens
 ## LocalModelSettings.qml, a friendlier per-model editor over `gufo-store set`:
 ## one-click presets, plain-language sections, and controls for context,
@@ -224,7 +239,9 @@ done
 ## upstream Panel.qml change rather than mis-patching it.
 AGENTS_DIR=/usr/share/omarchy/shell/plugins/agents
 PANEL_QML=$AGENTS_DIR/Panel.qml
-if [[ -f $PANEL_QML && -f "$EX"/LocalModelSettings.qml && -f "$EX"/agents-panel-settings-patch.py ]]; then
+if [[ $GUFO_INSTALL != 1 ]]; then
+    : # run-settings editor not shipped (GUFO_INSTALL=0)
+elif [[ -f $PANEL_QML && -f "$EX"/LocalModelSettings.qml && -f "$EX"/agents-panel-settings-patch.py ]]; then
     python3 "$EX"/agents-panel-settings-patch.py "$PANEL_QML" "$EX"/LocalModelSettings.qml \
         || echo "note: agents Panel.qml patch skipped (anchor changed upstream)" >&2
 else
@@ -239,7 +256,9 @@ fi
 ## run-settings-test launches it; qmllint checks it like any widget (qs.*
 ## import warnings are noise outside the running shell).
 GUFOTEST=/usr/share/gufo-test
-if [[ -d $AGENTS_DIR && -f "$EX"/run-settings-harness.qml ]]; then
+if [[ $GUFO_INSTALL != 1 ]]; then
+    : # run-settings harness not shipped (GUFO_INSTALL=0)
+elif [[ -d $AGENTS_DIR && -f "$EX"/run-settings-harness.qml ]]; then
     mkdir -p "$GUFOTEST"
     install -m0644 "$EX"/run-settings-harness.qml "$GUFOTEST"/shell.qml
     ln -sfn /usr/share/omarchy/shell/Commons "$GUFOTEST"/Commons
@@ -269,7 +288,13 @@ fi
 ## omarchy-launch-shell wrapper respawns it). The helper scripts in /usr/bin
 ## are already on PATH for every account.
 
-echo "Installed desktop extras: bar widgets (local-ai store, resources), gufo-store"
-echo "model store + llm-hold, gufo-models tooling, agents-status timer units,"
-echo "omarchy-screenshot helper + capture-menu wiring, and Bazzite keybinding"
-echo "fixes in skel"
+if [[ $GUFO_INSTALL == 1 ]]; then
+    echo "Installed desktop extras: bar widgets (local-ai store, resources), gufo-store"
+    echo "model store + llm-hold, gufo-models tooling, agents-status timer units,"
+    echo "omarchy-screenshot helper + capture-menu wiring, and Bazzite keybinding"
+    echo "fixes in skel"
+else
+    echo "Installed desktop extras: resources bar widget, omarchy-screenshot helper +"
+    echo "capture-menu wiring, and Bazzite keybinding fixes in skel"
+    echo "(gufo/nix local-LLM stack skipped: GUFO_INSTALL=0)"
+fi

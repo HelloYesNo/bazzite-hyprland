@@ -93,6 +93,11 @@ build $target_image=image_name $tag=default_tag:
     if [[ -z "$(git status -s)" ]]; then
         BUILD_ARGS+=("--build-arg" "SHA_HEAD_SHORT=$(git rev-parse --short HEAD)")
     fi
+    # GUFO_INSTALL passes through to the Containerfile ARG (default 1 on main,
+    # 0 on deck): GUFO_INSTALL=0 just build ships without the local-LLM stack.
+    if [[ -n "${GUFO_INSTALL:-}" ]]; then
+        BUILD_ARGS+=("--build-arg" "GUFO_INSTALL=${GUFO_INSTALL}")
+    fi
 
     podman build \
         "${BUILD_ARGS[@]}" \

@@ -2,21 +2,34 @@
 ### gufo builder: nix store closure for the release package + extension SDK.
 ### The image ships this store instead of the deb, so gufo and every source
 ### extension build share one toolchain (see gufo-install.sh).
+### GUFO_INSTALL=1 (default) builds the local-LLM stack; 0 ships the image
+### without it -- no nix store, no gufo, none of the desktop-extras AI tooling.
+### The deck branch flips this default to 0 (see its Containerfile header).
 ARG GUFO_VERSION=0.44.0
+ARG GUFO_INSTALL=1
 FROM docker.io/nixos/nix@sha256:0d27df6117ca4a3d8cf24ff931746dcaa0f3a3f1da7daab07e5599df34b30a6a AS gufo-builder
 ARG GUFO_VERSION
+ARG GUFO_INSTALL
 ## The nixos/nix image ships with nix-command/flakes off; the flags re-enable
 ## them for this build only. --accept-flake-config trusts the flake's cachix
 ## substituter, without which the whole ROCm closure builds from source.
-RUN nix build --extra-experimental-features "nix-command flakes" \
- --accept-flake-config \
- --print-out-paths "github:gufo-org/gufo/v${GUFO_VERSION}#release-sdk" > /gufo-path
+### GUFO_INSTALL!=1: emit empty markers so the final stage's COPYs resolve;
+### gufo-install.sh exits immediately and nothing nix-shaped lands in the image.
+RUN if [ "$GUFO_INSTALL" != 1 ]; then \
+        mkdir -p /nix /gufo-src && : > /gufo-path; \
+    else \
+        nix build --extra-experimental-features "nix-command flakes" \
+         --accept-flake-config \
+         --print-out-paths "github:gufo-org/gufo/v${GUFO_VERSION}#release-sdk" > /gufo-path; \
+    fi
 ## Source checkout at the same pinned tag: some extension modules verify
 ## GUFO_CHECKOUT against a real tree (qwen4moe_flavors checks public headers;
 ## the SDK stand-in carries no include dirs). gufo-install.sh ships it.
-RUN nix shell --extra-experimental-features "nix-command flakes" nixpkgs#git -c git clone --depth 1 --branch "v${GUFO_VERSION}" \
-    https://github.com/gufo-org/gufo /gufo-src \
-    && rm -rf /gufo-src/.git
+RUN if [ "$GUFO_INSTALL" = 1 ]; then \
+        nix shell --extra-experimental-features "nix-command flakes" nixpkgs#git -c git clone --depth 1 --branch "v${GUFO_VERSION}" \
+            https://github.com/gufo-org/gufo /gufo-src \
+            && rm -rf /gufo-src/.git; \
+    fi
 
 FROM scratch AS ctx
 COPY build_files /
@@ -24,6 +37,7 @@ COPY build_files /
 # Base Image
 FROM ghcr.io/ublue-os/bazzite-deck-gnome:stable
 ARG GUFO_VERSION
+ARG GUFO_INSTALL
 # Clean Hyprland image: Bazzite deck base + the Hyprland/Omarchy desktop stack,
 # Omarchy's Hyprland config (keybindings, themes, helpers), Rust/C++/ROCm
 # toolchains and gufo for local LLMs. Boots into Desktop Mode (Hyprland).
@@ -197,6 +211,9 @@ RUN --mount=type=bind,from=ctx,source=/dev-tools.sh,target=/tmp/dev-tools.sh \
 ## Built from the pinned nix flake (release package + extension SDK); the nix
 ## store in the image is its runtime closure and its extension toolchain, so
 ## source extensions install on the host through nix develop without sudo.
+## GUFO_INSTALL=0 (the deck branch default): the builder stage emits empty
+## markers, this RUN exits immediately -- no gufo, no nix, nothing AI-shaped
+## in /usr or /etc/skel.
 COPY --from=gufo-builder /nix /nix
 COPY --from=gufo-builder /gufo-path /gufo-path
 COPY --from=gufo-builder /gufo-src /gufo-src

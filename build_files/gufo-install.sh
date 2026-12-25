@@ -21,6 +21,15 @@
 # statically.
 set -ouex pipefail
 
+## GUFO_INSTALL=0 (the deck branch default): the image ships without the
+## local-LLM stack -- the Containerfile's builder stage emits empty markers
+## instead of the nix closure, and there is nothing to wire up here. Exit
+## cleanly so the build proceeds and bootc lint stays green.
+if [[ ${GUFO_INSTALL:-1} != 1 ]]; then
+    echo "gufo-install: skipped (GUFO_INSTALL=${GUFO_INSTALL:-1}) -- no local-LLM stack in this image."
+    exit 0
+fi
+
 GUFO_VERSION=${GUFO_VERSION:-0.44.0}
 NIX_BIN=/nix/var/nix/profiles/default/bin/nix
 

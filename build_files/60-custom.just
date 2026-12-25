@@ -131,6 +131,10 @@ clean-gnome-flatpaks:
 gufo-ext-prepare:
     #!/usr/bin/env bash
     set -euo pipefail
+    if ! command -v nix >/dev/null 2>&1; then
+      echo "gufo-ext-prepare: no gufo/nix stack in this image (built with GUFO_INSTALL=0)." >&2
+      exit 1
+    fi
     name="${1:?usage: ujust gufo-ext-prepare <extension-name>}"
     # A failed install keeps its checkout under .staging/source; that is where
     # the crates must be fetched from before retrying (cargo --frozen, offline).
